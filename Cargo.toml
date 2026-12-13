@@ -1,0 +1,16 @@
+[package]
+name = "cleanit"
+version = "0.1.0"
+edition = "2021"
+description = "Cleanit: núcleo de estado de solo lectura para Omarchy (fase inicial)"
+license = "UNLICENSED"
+publish = false
+
+[[bin]]
+name = "cleanit"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+strip = true
