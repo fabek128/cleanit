@@ -57,7 +57,7 @@ fn render_status(status: &Status) -> String {
 
 fn run(args: &[String]) -> Result<String, String> {
     match args.first().map(String::as_str) {
-        None | Some("status") if args.len() <= 1 => Ok(render_status(&collect_status())),
+        Some("status") if args.len() == 1 => Ok(render_status(&collect_status())),
         Some("--version") | Some("-V") if args.len() == 1 => Ok(format!("cleanit {VERSION}\n")),
         Some(other) => Err(format!(
             "argumento no reconocido: `{other}`. Uso: cleanit status | cleanit --version"
