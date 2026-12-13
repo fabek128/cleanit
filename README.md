@@ -48,7 +48,9 @@ version=0.1.0
 os=Debian GNU/Linux 12 (bookworm)
 ```
 
-Si `status` no puede ejecutarse, el binario devuelve código de salida `2` y un mensaje en `stderr`.
+`status` no tiene un camino de error propio: siempre imprime el estado y sale con código `0`.
+El código de salida `2` aplica solo a argumentos no reconocidos o ausentes, con un mensaje en `stderr`.
+Si el binario falta o no puede ejecutarse, la ventana Quickshell muestra un error legible.
 
 ## Lanzamiento de la interfaz
 
