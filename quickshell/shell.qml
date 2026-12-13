@@ -67,7 +67,10 @@ ShellRoot {
     // Proceso único: se lanza una vez al cargar y no se reinicia.
     Process {
         id: statusProcess
-        command: [root.binary, "status"]
+        // Se usa /bin/sh como envoltorio para que el proceso siempre arranque y
+        // `onExited` se emita también si el binario no existe (sh sale con 127).
+        // La ruta se pasa como argumento posicional, sin interpolar texto.
+        command: ["/bin/sh", "-c", "exec \"$1\" status", "cleanit", root.binary]
         running: true
 
         stdout: StdioCollector {
