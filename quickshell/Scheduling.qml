@@ -31,11 +31,33 @@ Item {
     property string editingKind: "scan"
     property var notifications: ({enabled:false, include_names:false})
     property string pendingId: ""
+    property string notificationTaskId: ""
+    property var runOnceTask: null
     property string runningSchedule: ""
-    property var temporaryLocations: ["/tmp", "/var/tmp"]
     function simulationValid(item) { return !!item.simulation && item.simulation.revision === item.revision && Number(item.simulation.created_at) + 86400 >= Date.now() / 1000 }
     function saveNotifications() {
-        engine.call("notifications.set", {enabled: notices.checked, include_names: names.checked}, (data, failure) => { if (failure) { error = failure; refresh() } else notifications = data })
+        engine.call("notifications.set", {enabled: notifications.enabled === true, include_names: names.checked}, (data, failure) => { if (failure) { error = failure; refresh() } else notifications = data })
+    }
+    function editTaskNotifications(task) {
+        notificationTaskId = task.id
+        taskOptions.notifyExecution = task.notify_execution === true
+        taskOptions.notifyResult = task.notify_result === true
+        taskNotifications.open()
+    }
+    function saveTaskNotifications() {
+        if (busy)
+            return
+        busy = true
+        engine.call("schedule.notifications", {id: notificationTaskId,
+            notify_execution: taskOptions.notifyExecution, notify_result: taskOptions.notifyResult}, (_, failure) => {
+            busy = false
+            if (failure)
+                error = failure
+            else {
+                taskNotifications.close()
+                refresh()
+            }
+        })
     }
     function tr(es, en) { return en === undefined ? Translations.screen(language, es)
             : language === "es" ? es : Translations.screen(language, en) }
@@ -61,6 +83,7 @@ Item {
         case "partial": return tr("Partial result")
         case "cancelled": return tr("Cancelled")
         case "skipped": return tr("Skipped")
+        case "failed": return tr("Failed")
         default: return tr("Never run")
         }
     }
@@ -81,12 +104,31 @@ Item {
     function frequencyLabel(value) {
         return value === "daily" ? tr("Daily") : value === "monthly" ? tr("Monthly") : tr("Weekly")
     }
-    function perform(op, id) {
+    function runNow(task) {
+        if (task.kind === "rule" && task.category === "folder" && (!task.enabled || task.paused)) {
+            if (simulationValid(task) && task.simulation.state !== "cancelled") {
+                runOnceTask = task
+                runOnceDialog.open()
+            } else {
+                // Without a current simulation, show what would be cleaned first.
+                perform("schedule.simulate", task.id)
+            }
+        } else {
+            perform("schedule.run", task.id)
+        }
+    }
+    function canRunNow(task) {
+        return task.kind === "scan" || (task.enabled && !task.paused) || task.category === "folder"
+    }
+    function perform(op, id, options) {
         if (busy) return
         busy = true; error = null; busyState(true, tr("Processing schedule"))
         runningSchedule = op === "schedule.run" ? id : ""
         jobProgress = ({})
-        engine.call(op, op === "schedule.activate" ? {id: id, revision: schedules.find(x => x.id === id)?.simulation?.revision} : {id: id}, (data, failure) => {
+        const payload = Object.assign({id}, options || {})
+        if (op === "schedule.activate")
+            payload.revision = schedules.find(x => x.id === id)?.simulation?.revision
+        engine.call(op, payload, (data, failure) => {
             busy = false; busyState(false, "")
             runningSchedule = ""
             if (failure) error = failure
@@ -97,8 +139,9 @@ Item {
     function edit(item, kind) {
         editingKind = item?.kind || kind || "scan"
         editingId = item?.id || ""
-        rootPath = editingKind === "rule" ? (item?.locations?.[0] || temporaryLocations[0]) : (item?.scope || "")
-        tempPicker.currentIndex = Math.max(0, temporaryLocations.indexOf(rootPath))
+        formOptions.notifyExecution = item?.notify_execution === true
+        formOptions.notifyResult = item?.notify_result === true
+        rootPath = editingKind === "rule" ? (item?.locations?.[0] || "") : (item?.scope || "")
         age.value = Number(item?.minimum_age_days || 7)
         excluded.text = (item?.exclusions || []).join(", ")
         weekday.currentIndex = Math.max(0, ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].indexOf(item?.weekday || "Mon"))
@@ -110,8 +153,10 @@ Item {
     function save() {
         if (!rootPath || busy) return
         const payload = {kind:editingKind, name:nameInput.text, frequency:["daily","weekly","monthly"][frequency.currentIndex], time:timeInput.text, timezone:"local", weekday:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"][weekday.currentIndex], day_of_month:monthday.value}
-        if (editingKind === "rule") { payload.category = "temporary"; payload.locations = [rootPath]; payload.minimum_age_days = age.value; payload.exclusions = excluded.text.split(",").map(path => path.trim()).filter(Boolean) }
+        if (editingKind === "rule") { payload.category = "folder"; payload.locations = [rootPath]; payload.minimum_age_days = age.value; payload.exclusions = excluded.text.split(",").map(path => path.trim()).filter(Boolean) }
         else payload.scope = rootPath
+        payload.notify_execution = formOptions.notifyExecution
+        payload.notify_result = formOptions.notifyResult
         if (editingId) payload.id = editingId
         busy = true; error = null; busyState(true, tr("Saving schedule"))
         engine.call(editingId ? "schedule.update" : "schedule.create", payload, (data, failure) => {
@@ -121,38 +166,22 @@ Item {
         })
     }
     onVisibleChanged: { if (visible) refresh() }
-    Component.onCompleted: {
-        refresh()
-        engine.call("clean.locations", {category:"temporary"}, (data, failure) => {
-            if (!failure && data.items?.length)
-                temporaryLocations = data.items.map(item => item.path)
-        })
-    }
+    Component.onCompleted: refresh()
     FolderDialog { id: folderPicker; title: page.tr("Choose folder"); onAccepted: page.rootPath = decodeURIComponent(String(selectedFolder).replace(/^file:\/\//, "")) }
     Dialog {
         id: form; parent: Overlay.overlay; anchors.centerIn: parent; modal: true; width: Math.min(560, parent ? parent.width - 32 : 560)
-        title: page.editingKind === "rule" ? page.tr("Temporary files rule") : page.editingId ? page.tr("Edit scan") : page.tr("New scheduled scan")
+        title: page.editingKind === "rule" ? page.tr("Folder cleanup rule") : page.editingId ? page.tr("Edit scan") : page.tr("New scheduled scan")
         background: Rectangle { color: page.theme.surface; border.color: page.theme.border }
         header: Caption { theme: page.theme; text: form.title; font.bold: true; font.pixelSize: 17; padding: 18 }
         contentItem: ColumnLayout {
             spacing: 10
-            Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.editingKind === "rule" ? page.tr("Only your own temporary files in recognized locations. Eligible files are moved to Trash after you simulate and activate this rule.") : page.tr("The scan saves a summary and does not delete files. It is initially saved inactive.") }
+            Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.editingKind === "rule" ? page.tr("Choose a folder. This rule can move files you own to Trash when they meet the age and exclusion settings, including personal files.") : page.tr("The scan saves a summary and does not delete files. It is initially saved inactive.") }
             Caption { theme: page.theme; text: page.tr("Name") }
             TextField { id: nameInput; Layout.fillWidth: true; placeholderText: page.tr("Folder scan"); color: page.theme.text; background: Rectangle { color: page.theme.raised; border.color: page.theme.border } }
             Caption { theme: page.theme; text: page.tr("Folder") }
-            RowLayout { visible: page.editingKind === "scan"; Layout.fillWidth: true; Caption { theme: page.theme; Layout.fillWidth: true; text: page.rootPath || page.tr("Not selected"); elide: Text.ElideMiddle } CleanButton { theme: page.theme; text: page.tr("Choose…"); onClicked: folderPicker.open() } }
-            ComboBox {
-                id: tempPicker
-                visible: page.editingKind === "rule"
-                Layout.fillWidth: true
-                model: page.temporaryLocations
-                onActivated: index => {
-                    page.rootPath = page.temporaryLocations[index]
-                    age.value = Math.max(age.value, page.rootPath === "/var/tmp" ? 30 : 7)
-                }
-            }
+            RowLayout { Layout.fillWidth: true; Caption { theme: page.theme; Layout.fillWidth: true; text: page.rootPath || page.tr("Not selected"); elide: Text.ElideMiddle } CleanButton { theme: page.theme; text: page.tr("Choose…"); onClicked: folderPicker.open() } }
             Caption { theme: page.theme; visible: page.editingKind === "rule"; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.tr("The folder must exist. Other locations and files newer than the minimum age are excluded.") }
-            RowLayout { visible: page.editingKind === "rule"; Caption { theme: page.theme; text: page.tr("Minimum age (days)") } SpinBox { id: age; from: page.rootPath === "/var/tmp" ? 30 : 7; to: 3650; value: 7; editable: true } }
+            RowLayout { visible: page.editingKind === "rule"; Caption { theme: page.theme; text: page.tr("Minimum age (days)") } SpinBox { id: age; from: 1; to: 3650; value: 7; editable: true } }
             TextField {
                 id: excluded
                 visible: page.editingKind === "rule"
@@ -168,7 +197,77 @@ Item {
             }
             ComboBox { id: weekday; visible: frequency.currentIndex === 1; Layout.fillWidth: true; model: [page.tr("Monday"), page.tr("Tuesday"), page.tr("Wednesday"), page.tr("Thursday"), page.tr("Friday"), page.tr("Saturday"), page.tr("Sunday")] }
             RowLayout { visible: frequency.currentIndex === 2; Caption { theme: page.theme; text: page.tr("Day of month") } SpinBox { id: monthday; from: 1; to: 28; value: 1; editable: true } }
+            TaskNotificationOptions {
+                id: formOptions
+                theme: page.theme
+                executionLabel: page.tr("Notify when execution starts")
+                resultLabel: page.tr("Notify execution result")
+            }
             RowLayout { Layout.alignment: Qt.AlignRight; CleanButton { theme: page.theme; text: page.tr("Cancel"); onClicked: form.close() } CleanButton { theme: page.theme; primary: true; enabled: !!page.rootPath && !page.busy; text: page.tr("Save"); onClicked: page.save() } }
+        }
+    }
+    Dialog {
+        id: runOnceDialog
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(480, parent ? parent.width - 32 : 480)
+        title: page.tr("Run cleanup once")
+        background: Rectangle { color: page.theme.surface; border.color: page.theme.border }
+        header: Caption { theme: page.theme; text: runOnceDialog.title; font.bold: true; padding: 18 }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Caption {
+                theme: page.theme
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: page.tr("Run the simulated rule once and move eligible files to Trash.")
+            }
+            Caption {
+                theme: page.theme
+                Layout.fillWidth: true
+                wrapMode: Text.WrapAnywhere
+                muted: true
+                text: page.runOnceTask?.locations?.[0] || ""
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                CleanButton { theme: page.theme; text: page.tr("Cancel"); onClicked: runOnceDialog.close() }
+                CleanButton {
+                    theme: page.theme
+                    primary: true
+                    text: page.tr("Run now")
+                    onClicked: {
+                        const task = page.runOnceTask
+                        runOnceDialog.close()
+                        page.perform("schedule.run", task.id, {confirmed: true, revision: task.revision})
+                    }
+                }
+            }
+        }
+    }
+    Dialog {
+        id: taskNotifications
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(420, parent ? parent.width - 32 : 420)
+        title: page.tr("Task notifications")
+        background: Rectangle { color: page.theme.surface; border.color: page.theme.border }
+        header: Caption { theme: page.theme; text: taskNotifications.title; font.bold: true; padding: 18 }
+        contentItem: ColumnLayout {
+            spacing: 12
+            TaskNotificationOptions {
+                id: taskOptions
+                theme: page.theme
+                executionLabel: page.tr("Notify when execution starts")
+                resultLabel: page.tr("Notify execution result")
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                CleanButton { theme: page.theme; text: page.tr("Cancel"); onClicked: taskNotifications.close() }
+                CleanButton { theme: page.theme; primary: true; text: page.tr("Save"); enabled: !page.busy; onClicked: page.saveTaskNotifications() }
+            }
         }
     }
     Dialog {
@@ -210,6 +309,14 @@ Item {
                 }
                 CleanButton {
                     theme: page.theme
+                    visible: page.selected?.kind === "rule" && page.selected?.category === "folder"
+                        && (!page.selected?.enabled || page.selected?.paused)
+                    enabled: !page.busy && page.simulation?.state !== "cancelled"
+                    text: page.tr("Run now")
+                    onClicked: { simulationDialog.close(); page.runOnceTask = page.selected; runOnceDialog.open() }
+                }
+                CleanButton {
+                    theme: page.theme
                     primary: true
                     enabled: !!page.selected && !page.selected.enabled
                     text: page.tr("Activate")
@@ -221,7 +328,7 @@ Item {
     Dialog {
         id: activateDialog; parent: Overlay.overlay; anchors.centerIn: parent; modal: true; width: Math.min(560, parent ? parent.width - 32 : 560); title: page.tr("Activate schedule"); standardButtons: Dialog.Cancel
         background: Rectangle { color: page.theme.surface; border.color: page.theme.border }
-        contentItem: ColumnLayout { Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.tr("The schedule will run automatically at the specified frequency. Rules move eligible temporary files to Trash.") } CleanButton { theme: page.theme; primary: true; text: page.tr("Activate"); onClicked: { activateDialog.close(); page.perform("schedule.activate", page.pendingId) } } }
+        contentItem: ColumnLayout { Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.tr("The schedule will run automatically at the specified frequency. Cleanup rules move eligible files in the chosen folder to Trash.") } CleanButton { theme: page.theme; primary: true; text: page.tr("Activate"); onClicked: { activateDialog.close(); page.perform("schedule.activate", page.pendingId) } } }
     }
     Dialog {
         id: deleteDialog; parent: Overlay.overlay; anchors.centerIn: parent; modal: true; width: Math.min(560, parent ? parent.width - 32 : 560); title: page.tr("Delete schedule"); standardButtons: Dialog.Cancel
@@ -265,10 +372,23 @@ Item {
                     theme: page.theme; Layout.preferredWidth: 82; font.pixelSize: 11
                     text: page.resultAmount(row.modelData.last_result)
                 }
-                CleanButton { theme: page.theme; implicitWidth: 32; leftPadding: 3; rightPadding: 3; text: "↻"; enabled: !page.busy && (row.modelData.kind === "scan" || (row.modelData.enabled && !row.modelData.paused)); Accessible.name: page.tr("Run now"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: page.perform("schedule.run", row.modelData.id) }
+                CleanButton { theme: page.theme; implicitWidth: 32; leftPadding: 3; rightPadding: 3; text: "↻"; enabled: !page.busy && page.canRunNow(row.modelData); Accessible.name: page.tr("Run now"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: page.runNow(row.modelData) }
                 CleanButton { theme: page.theme; implicitWidth: 32; leftPadding: 3; rightPadding: 3; text: "▷"; enabled: !page.busy; Accessible.name: page.tr("Simulate"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: page.perform("schedule.simulate", row.modelData.id) }
                 CleanButton { theme: page.theme; implicitWidth: 32; leftPadding: 3; rightPadding: 3; text: row.modelData.enabled ? (row.modelData.paused ? "▶" : "Ⅱ") : "✓"; enabled: !page.busy && (row.modelData.enabled || page.simulationValid(row.modelData)); Accessible.name: row.modelData.enabled ? (row.modelData.paused ? page.tr("Resume") : page.tr("Pause")) : page.tr("Activate"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: { if (row.modelData.enabled) page.perform(row.modelData.paused ? "schedule.resume" : "schedule.pause", row.modelData.id); else { page.pendingId = row.modelData.id; activateDialog.open() } } }
                 CleanButton { theme: page.theme; implicitWidth: 32; leftPadding: 3; rightPadding: 3; text: row.modelData.enabled ? "■" : "✎"; enabled: !page.busy; Accessible.name: row.modelData.enabled ? page.tr("Deactivate") : page.tr("Edit"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: { if (row.modelData.enabled) page.perform("schedule.deactivate", row.modelData.id); else page.edit(row.modelData) } }
+                CleanButton {
+                    theme: page.theme
+                    implicitWidth: 32
+                    leftPadding: 6
+                    rightPadding: 6
+                    iconPath: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9 M10 21h4"
+                    primary: row.modelData.notify_execution === true || row.modelData.notify_result === true
+                    enabled: !page.busy
+                    Accessible.name: page.tr("Task notifications")
+                    ToolTip.visible: hovered
+                    ToolTip.text: Accessible.name
+                    onClicked: page.editTaskNotifications(row.modelData)
+                }
                 CleanButton { theme: page.theme; implicitWidth: 32; leftPadding: 3; rightPadding: 3; text: "×"; enabled: !page.busy && !row.modelData.enabled; destructive: true; Accessible.name: page.tr("Delete"); ToolTip.visible: hovered; ToolTip.text: Accessible.name; onClicked: { page.pendingId = row.modelData.id; deleteDialog.open() } }
             }
         }
@@ -321,11 +441,11 @@ Item {
                     Caption { theme: page.theme; Layout.preferredWidth: 128; text: page.tr("Next run"); muted: true; font.pixelSize: 10 }
                     Caption { theme: page.theme; visible: page.width >= 1120; Layout.preferredWidth: 115; text: page.tr("Last result"); muted: true; font.pixelSize: 10 }
                     Caption { theme: page.theme; visible: page.width >= 1120; Layout.preferredWidth: 82; text: page.tr("Detected"); muted: true; font.pixelSize: 10 }
-                    Caption { theme: page.theme; Layout.preferredWidth: 186; text: page.tr("Actions"); muted: true; font.pixelSize: 10 }
+                    Caption { theme: page.theme; Layout.preferredWidth: 222; text: page.tr("Actions"); muted: true; font.pixelSize: 10 }
                 }
                 Repeater { model: page.schedules.filter(x => x.kind === "scan"); delegate: scheduleRow }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: page.theme.border; Layout.topMargin: 8 }
-                RowLayout { Layout.fillWidth: true; Caption { theme: page.theme; Layout.fillWidth: true; font.bold: true; font.pixelSize: 15; text: page.tr("Automatic cleaning") } Caption { theme: page.theme; muted: true; font.pixelSize: 11; Layout.fillWidth: true; text: page.tr("Own temporary files only") } CleanButton { theme: page.theme; text: page.tr("+ New rule"); enabled: !page.busy; onClicked: page.edit(null, "rule") } }
+                RowLayout { Layout.fillWidth: true; Caption { theme: page.theme; Layout.fillWidth: true; font.bold: true; font.pixelSize: 15; text: page.tr("Automatic cleaning") } Caption { theme: page.theme; muted: true; font.pixelSize: 11; Layout.fillWidth: true; text: page.tr("Files you own") } CleanButton { theme: page.theme; text: page.tr("+ New rule"); enabled: !page.busy; onClicked: page.edit(null, "rule") } }
                 Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.tr("Each rule requires simulation and starts inactive.") }
                 Caption { theme: page.theme; visible: !page.schedules.some(x => x.kind === "rule"); muted: true; text: page.tr("No automatic rules.") }
                 RowLayout {
@@ -334,7 +454,7 @@ Item {
                     Caption { theme: page.theme; Layout.preferredWidth: 128; text: page.tr("Next run"); muted: true; font.pixelSize: 10 }
                     Caption { theme: page.theme; visible: page.width >= 1120; Layout.preferredWidth: 115; text: page.tr("Last result"); muted: true; font.pixelSize: 10 }
                     Caption { theme: page.theme; visible: page.width >= 1120; Layout.preferredWidth: 82; text: page.tr("Moved"); muted: true; font.pixelSize: 10 }
-                    Caption { theme: page.theme; Layout.preferredWidth: 186; text: page.tr("Actions"); muted: true; font.pixelSize: 10 }
+                    Caption { theme: page.theme; Layout.preferredWidth: 222; text: page.tr("Actions"); muted: true; font.pixelSize: 10 }
                 }
                 Repeater { model: page.schedules.filter(x => x.kind === "rule"); delegate: scheduleRow }
 
@@ -387,9 +507,8 @@ Item {
                 }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: page.theme.border }
                 Caption { theme: page.theme; font.bold: true; font.pixelSize: 15; text: page.tr("Notifications") }
-                Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.tr("Preferences are saved; notification delivery is not implemented yet.") }
-                CheckBox { id: notices; contentItem: Text { leftPadding: notices.indicator.width + notices.spacing; text: notices.text; color: page.theme.text; font.family: page.theme.font; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter } text: page.tr("Enable notifications"); checked: page.notifications.enabled === true; onClicked: page.saveNotifications() }
-                CheckBox { id: names; contentItem: Text { leftPadding: names.indicator.width + names.spacing; text: names.text; color: names.enabled ? page.theme.text : page.theme.muted; font.family: page.theme.font; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter } text: page.tr("Include names in notifications"); enabled: notices.checked; checked: page.notifications.include_names === true; onClicked: page.saveNotifications() }
+                Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.tr("Choose when to receive desktop notifications in each task.") }
+                CheckBox { id: names; contentItem: Text { leftPadding: names.indicator.width + names.spacing; text: names.text; color: page.theme.text; font.family: page.theme.font; font.pixelSize: 12; verticalAlignment: Text.AlignVCenter } text: page.tr("Include names in notifications"); checked: page.notifications.include_names === true; onClicked: page.saveNotifications() }
                 }
             }
         }

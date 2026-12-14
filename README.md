@@ -8,7 +8,7 @@ Cleanit is a native maintenance application for Omarchy. It uses Rust to inspect
 | --- | --- |
 | Storage | Inventory of devices, partitions, and mounts. Capacity information, storage details, and on-demand folder analysis. |
 | Cleaning | Review temporary files, recognized caches, personal files, development artifacts, and items in the Trash. |
-| Scheduling | Scheduled scans, temporary file rules, simulations, history, and notification preferences. |
+| Scheduling | Scheduled scans, folder cleanup rules, simulations, history, and notification preferences. |
 
 The visual references, specification, and [five-phase implementation plan](docs/plan-implementacion.md) are in `docs/`.
 
@@ -40,7 +40,7 @@ To add a language, register its code and name in `quickshell/translations.js`, a
 - Scans run on demand. Personal Files starts with your configured Documents, Pictures, Videos, and Downloads folders when available. You can add or remove folders before scanning. Overlapping selections are scanned once. Review the results before confirming which items to move to the Trash.
 - The temporary file and cache categories show the locations the engine supports. You can select an entire group or exclude individual items. For development artifacts, choose a `target` or `node_modules` directory in a project with the corresponding project file.
 - Permanently deleting selected items from the user's Trash requires a separate confirmation. When moving files to the Trash, Cleanit looks for a safe destination on the same volume and skips items on volumes without one.
-- Scheduling is disabled by default. Create a task, preview it in a simulation, and activate the revision you reviewed. Automatic rules apply only to temporary files you own in recognized locations such as `/tmp`, `/var/tmp`, and Cleanit's temporary directory at `$XDG_CACHE_HOME/cleanit/tmp`. Timers are stored as Cleanit systemd user units.
+- Scheduling is disabled by default. Create a task, preview it in a simulation, and activate the revision you reviewed. For automatic cleanup, choose a folder and set a minimum age and any exclusions. The rule moves eligible files you own to Trash, including personal files in that folder. Each scheduled scan or cleanup rule can send a desktop notification when it starts, when the result is ready, or both. These preferences also apply to **Run now**. You can run an inactive folder rule once after simulating and confirming it. Timers are stored as Cleanit systemd user units.
 
 ## Command line
 

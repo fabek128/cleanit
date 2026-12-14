@@ -352,3 +352,162 @@ fn personal_cleanup_keeps_all_folder_results_in_a_single_review() {
     assert!(folders[1].join("sample.txt").is_file());
     assert!(nested.join("keep.txt").is_file());
 }
+
+#[test]
+fn automatic_cleanup_can_simulate_an_explicit_personal_folder() {
+    let sandbox = Sandbox::new();
+    let folder = sandbox.0.join("home/Documents");
+    fs::create_dir_all(folder.join("keep")).unwrap();
+    let old = SystemTime::now() - std::time::Duration::from_secs(10 * 86_400);
+    for path in [folder.join("old.txt"), folder.join("keep/old.txt")] {
+        let file = fs::File::create(path).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
+    }
+    fs::write(folder.join("recent.txt"), b"recent").unwrap();
+    std::os::unix::fs::symlink(folder.join("old.txt"), folder.join("link.txt")).unwrap();
+    fs::write(sandbox.0.join("outside.txt"), b"outside").unwrap();
+
+    let rule = sandbox.call(
+        "schedule.create",
+        json!({
+            "kind":"rule", "category":"folder", "locations":[folder],
+            "frequency":"daily", "time":"08:00", "minimum_age_days":7, "exclusions":["keep"]
+        }),
+    );
+    assert_eq!(rule["data"]["enabled"], false, "{rule}");
+    let id = &rule["data"]["id"];
+    let preview = sandbox.call("schedule.simulate", json!({"id": id}));
+    assert_eq!(preview["data"]["candidate_count"], 1, "{preview}");
+    assert_eq!(preview["data"]["sample"][0]["relative_path"], "old.txt");
+    assert_eq!(preview["data"]["folder_identity"]["path"], json!(folder));
+    assert_eq!(sandbox.call("schedule.run", json!({"id": id}))["ok"], false);
+    assert!(folder.join("old.txt").is_file());
+    assert!(folder.join("keep/old.txt").is_file());
+    assert!(sandbox.0.join("outside.txt").is_file());
+    let run = sandbox.call(
+        "schedule.run",
+        json!({
+            "id": id, "revision": rule["data"]["revision"], "confirmed": true
+        }),
+    );
+    assert_eq!(run["data"]["enabled"], false, "{run}");
+    assert_eq!(run["data"]["last_result"]["result"]["trashed"], 1);
+    assert!(!folder.join("old.txt").exists());
+    assert!(folder.join("keep/old.txt").is_file());
+    assert!(sandbox.0.join("outside.txt").is_file());
+}
+
+#[test]
+fn scheduled_scans_and_rules_keep_independent_notification_preferences() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("files");
+    let scan = sandbox.call(
+        "schedule.create",
+        json!({
+            "kind":"scan", "name":"Scan", "scope":root, "frequency":"daily", "time":"08:00",
+            "notify_execution":true, "notify_result":false
+        }),
+    );
+    let rule = sandbox.call(
+        "schedule.create",
+        json!({
+            "kind":"rule", "name":"Cleanup", "category":"folder", "locations":[root],
+            "frequency":"daily", "time":"09:00", "minimum_age_days":7,
+            "notify_execution":false, "notify_result":true
+        }),
+    );
+    let scan = &scan["data"];
+    let rule = &rule["data"];
+    assert_eq!(scan["notify_execution"], true);
+    assert_eq!(scan["notify_result"], false);
+    assert_eq!(rule["notify_execution"], false);
+    assert_eq!(rule["notify_result"], true);
+
+    let update = sandbox.call(
+        "schedule.notifications",
+        json!({
+            "id":scan["id"], "notify_result":true
+        }),
+    );
+    assert_eq!(update["data"]["notify_execution"], true);
+    assert_eq!(update["data"]["notify_result"], true);
+    assert_eq!(update["data"]["revision"], scan["revision"]);
+    assert_eq!(
+        sandbox.call(
+            "schedule.notifications",
+            json!({
+                "id":rule["id"], "notify_execution":"true"
+            })
+        )["ok"],
+        false
+    );
+
+    let list = sandbox.call("schedule.list", json!({}));
+    let tasks = list["data"]["schedules"].as_array().unwrap();
+    assert_eq!(tasks[1]["notify_execution"], false);
+    assert_eq!(tasks[1]["notify_result"], true);
+}
+
+#[test]
+fn run_now_sends_enabled_execution_and_result_notifications() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("files");
+    fs::write(root.join("note.txt"), "hello").unwrap();
+    let capture = sandbox.0.join("notifications.txt");
+    let mock = sandbox.0.join("notify-send");
+    fs::write(
+        &mock,
+        format!(
+            "#!/bin/sh\nshift 3\nprintf '%s|%s\\n' \"$1\" \"$2\" >> '{}'\n",
+            capture.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |id: &Value| {
+        Command::new(env!("CARGO_BIN_EXE_cleanit"))
+            .args(["api", "schedule.run", &json!({"id":id}).to_string()])
+            .env("HOME", sandbox.0.join("home"))
+            .env("XDG_RUNTIME_DIR", sandbox.0.join("runtime"))
+            .env("XDG_DATA_HOME", sandbox.0.join("data"))
+            .env("XDG_CACHE_HOME", sandbox.0.join("cache"))
+            .env("XDG_STATE_HOME", sandbox.0.join("state"))
+            .env("XDG_CONFIG_HOME", sandbox.0.join("config"))
+            .env("CLEANIT_LANG", "en")
+            .env("CLEANIT_TEST_NOTIFY_SEND", &mock)
+            .output()
+            .unwrap()
+    };
+    let create = |execution: bool, result: bool| {
+        sandbox.call(
+            "schedule.create",
+            json!({
+                "kind":"scan", "name":"Scan", "scope":root, "frequency":"daily", "time":"08:00",
+                "notify_execution":execution, "notify_result":result
+            }),
+        )["data"]["id"]
+            .clone()
+    };
+
+    assert!(run(&create(true, true)).status.success());
+    let both = fs::read_to_string(&capture).unwrap();
+    let lines: Vec<_> = both.lines().collect();
+    assert_eq!(lines.len(), 2, "{both}");
+    assert_eq!(lines[0], "Cleanit|Task execution started.");
+    assert!(
+        lines[1].starts_with("Cleanit|Task execution completed."),
+        "{both}"
+    );
+
+    fs::remove_file(&capture).unwrap();
+    assert!(run(&create(false, true)).status.success());
+    let result_only = fs::read_to_string(&capture).unwrap();
+    assert_eq!(result_only.lines().count(), 1);
+    assert!(result_only.contains("Task execution completed."));
+
+    fs::remove_file(&capture).unwrap();
+    assert!(run(&create(false, false)).status.success());
+    assert!(!capture.exists());
+}

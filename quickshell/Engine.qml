@@ -29,7 +29,8 @@ QtObject {
             property var progress
             property var result: null
 
-            command: ["/bin/sh", "-c", 'exec "$@"', "cleanit", engine.binary,
+            command: ["/bin/sh", "-c", 'exec "$@"', "cleanit",
+                      "/usr/bin/env", "CLEANIT_LANG=" + engine.language, engine.binary,
                       "api", operation, JSON.stringify(payload)]
 
             stdout: SplitParser {

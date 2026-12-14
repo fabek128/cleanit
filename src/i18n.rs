@@ -1,16 +1,19 @@
 use std::env;
 
 pub(crate) struct Messages {
+    pub(crate) code: &'static str,
     pub(crate) usage: &'static str,
     pub(crate) invalid_argument: &'static str,
 }
 
 const ENGLISH: Messages = Messages {
+    code: "en",
     usage: "Usage: cleanit status | cleanit --version",
     invalid_argument: "unrecognized argument",
 };
 
 const SPANISH: Messages = Messages {
+    code: "es",
     usage: "Uso: cleanit status | cleanit --version",
     invalid_argument: "argumento no reconocido",
 };

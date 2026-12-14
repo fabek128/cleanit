@@ -86,7 +86,7 @@ fn is_same_directory(expected: &Path, actual: &Path) -> bool {
 
 pub(crate) fn allows_root(category: &str, root: &Path) -> bool {
     match category {
-        "analysis" | "personal" => true,
+        "analysis" | "personal" | "folder-rule" => true,
         "development" => root.parent().is_some_and(|project| {
             let marker = match root.file_name().and_then(|name| name.to_str()) {
                 Some("target") => "Cargo.toml",
@@ -103,7 +103,7 @@ pub(crate) fn allows_root(category: &str, root: &Path) -> bool {
 }
 
 pub(crate) fn allows_file(category: &str, root: &Path, path: &Path, metadata: &Metadata) -> bool {
-    if category != "temporary" {
+    if !matches!(category, "temporary" | "folder-rule") {
         return true;
     }
     let Some(relative) = path.strip_prefix(root).ok() else {
@@ -118,6 +118,9 @@ pub(crate) fn allows_file(category: &str, root: &Path, path: &Path, metadata: &M
             || name.ends_with(".pid")
     }) {
         return false;
+    }
+    if category == "folder-rule" {
+        return true;
     }
     let days = if root == Path::new("/var/tmp") { 30 } else { 7 };
     metadata

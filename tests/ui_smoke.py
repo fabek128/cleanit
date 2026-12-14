@@ -14,6 +14,16 @@ FIXTURE = r"""
         running: true
         repeat: true
         property int phase: 0
+        function findControl(item, name) {
+            if (item.objectName === name)
+                return item
+            for (const child of item.children || []) {
+                const control = findControl(child, name)
+                if (control)
+                    return control
+            }
+            return null
+        }
         onTriggered: {
             const cleaning = root.cleaningScreen
             switch (phase) {
@@ -41,21 +51,29 @@ FIXTURE = r"""
                     return
                 if (cleaning.groups.length !== 4 || cleaning.selectedGroupCount !== 0)
                     throw new Error("grouped scan fixture failed " + JSON.stringify(cleaning.error))
-                for (const group of cleaning.groups)
-                    cleaning.setGroup(group, true)
-                cleaning.prepareGroups()
+                const continueButton = findControl(cleaning, "continue-group-cleanup")
+                findControl(cleaning, "cleanup-group-Documentos").click()
+                if (cleaning.selectedGroupCount !== 1 || cleaning.cleanupGroups.length !== 0)
+                    throw new Error("empty folder should be selectable without adding files")
+                for (const name of ["Imagenes", "Videos", "Descargas"])
+                    findControl(cleaning, "cleanup-group-" + name).click()
+                if (cleaning.selectedGroupCount !== 4 || cleaning.cleanupGroups.length !== 3)
+                    throw new Error("unexpected selection for grouped cleanup")
+                if (!continueButton.enabled)
+                    throw new Error("continue button stayed disabled")
+                continueButton.click()
                 break
             case 4:
                 if (cleaning.busy)
                     return
-                if (cleaning.preview?.items !== 4 || cleaning.preview?.previews?.length !== 4)
+                if (cleaning.preview?.items !== 3 || cleaning.preview?.previews?.length !== 3)
                     throw new Error("grouped preview fixture failed " + JSON.stringify(cleaning.error))
                 cleaning.apply()
                 break
             case 5:
                 if (cleaning.busy)
                     return
-                if (cleaning.receipt?.trashed !== 4)
+                if (cleaning.receipt?.trashed !== 3)
                     throw new Error("grouped cleanup fixture failed " + JSON.stringify(cleaning.error))
                 console.log("SMOKE cleaning")
                 root.section = 2
@@ -95,7 +113,8 @@ def main():
             'XDG_VIDEOS_DIR="$HOME/Videos"\n'
             'XDG_DOWNLOAD_DIR="$HOME/Descargas"\n', encoding="utf-8"
         )
-        for folder, filename in (("Documentos", "document.txt"), ("Imagenes", "picture.png"),
+        (path / "home/Documentos").mkdir()
+        for folder, filename in (("Imagenes", "picture.png"),
                                  ("Videos", "video.mp4"), ("Descargas", "download.txt")):
             directory = path / "home" / folder
             directory.mkdir()

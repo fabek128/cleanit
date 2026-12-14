@@ -234,50 +234,88 @@ fn notification_text(
     result: &Value,
     include_names: bool,
     names: &[String],
+    spanish: bool,
 ) -> (String, String) {
-    let title = if include_names {
-        config["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Cleanit")
-    } else {
-        "Cleanit"
-    };
+    let title = notification_title(config, include_names);
     let mut body = if config["kind"] == "rule" {
-        format!(
-            "{} sent to Trash, {} skipped.",
-            result["trashed"].as_u64().unwrap_or(0),
-            result["omitted"].as_u64().unwrap_or(0)
-        )
+        let moved = result["trashed"].as_u64().unwrap_or(0);
+        let skipped = result["omitted"].as_u64().unwrap_or(0);
+        if spanish {
+            format!("{moved} enviados a la Papelera, {skipped} omitidos.")
+        } else {
+            format!("{moved} sent to Trash, {skipped} skipped.")
+        }
     } else {
-        format!(
-            "{} files, {} directories, {} bytes scanned.",
-            result["totals"]["files"].as_u64().unwrap_or(0),
-            result["totals"]["directories"].as_u64().unwrap_or(0),
-            result["totals"]["logical_bytes"].as_str().unwrap_or("0")
-        )
+        let files = result["totals"]["files"].as_u64().unwrap_or(0);
+        let dirs = result["totals"]["directories"].as_u64().unwrap_or(0);
+        let bytes = result["totals"]["logical_bytes"].as_str().unwrap_or("0");
+        if spanish {
+            format!("{files} archivos y {dirs} carpetas analizados, {bytes} bytes.")
+        } else {
+            format!("{files} files, {dirs} directories, {bytes} bytes scanned.")
+        }
     };
     if include_names && !names.is_empty() {
-        let names = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-        body.push_str(&format!(" Candidates: {names}."));
+        body.push_str(if spanish {
+            " Candidatos: "
+        } else {
+            " Candidates: "
+        });
+        body.push_str(&names.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
+        body.push('.');
     }
     (title.to_owned(), body)
 }
 
-fn notify_if_enabled(preferences: &Value, config: &Value, result: &Value, names: &[String]) {
-    if preferences["enabled"] != true || !active_login_session() {
+fn notify_result_enabled(config: &Value, preferences: &Value) -> bool {
+    config["notify_result"]
+        .as_bool()
+        .unwrap_or(preferences["enabled"] == true)
+}
+
+fn notification_title(config: &Value, include_names: bool) -> &str {
+    if include_names {
+        config["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Cleanit")
+    } else {
+        "Cleanit"
+    }
+}
+
+fn desktop_notification(title: &str, body: &str, scheduled: bool) {
+    if scheduled && !active_login_session() {
         return;
     }
-    let binary = ["/usr/bin/notify-send", "/bin/notify-send"]
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file());
-    let Some(binary) = binary else {
-        return;
-    };
-    let (title, body) =
-        notification_text(config, result, preferences["include_names"] == true, names);
-    let _ = send_notification_using(&binary, &title, &body);
+    // Debug builds accept a mock binary so integration tests can observe deliveries.
+    #[cfg(debug_assertions)]
+    let mock = std::env::var_os("CLEANIT_TEST_NOTIFY_SEND").map(PathBuf::from);
+    #[cfg(not(debug_assertions))]
+    let mock: Option<PathBuf> = None;
+    if let Some(binary) = mock.or_else(|| {
+        ["/usr/bin/notify-send", "/bin/notify-send"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+    }) {
+        let _ = send_notification_using(&binary, title, body);
+    }
+}
+
+fn notification_status(status: &str, spanish: bool) -> &'static str {
+    match (status, spanish) {
+        ("started", true) => "Empezó la ejecución de la tarea.",
+        ("started", false) => "Task execution started.",
+        ("failed", true) => "Falló la ejecución de la tarea.",
+        ("failed", false) => "Task execution failed.",
+        ("cancelled", true) => "Se canceló la ejecución de la tarea.",
+        ("cancelled", false) => "Task execution was cancelled.",
+        ("partial", true) => "La tarea terminó con resultados parciales.",
+        ("partial", false) => "Task finished with partial results.",
+        (_, true) => "Terminó la ejecución de la tarea.",
+        (_, false) => "Task execution completed.",
+    }
 }
 
 fn send_notification_using(binary: &std::path::Path, title: &str, body: &str) -> bool {
@@ -291,7 +329,7 @@ fn send_notification_using(binary: &std::path::Path, title: &str, body: &str) ->
         .is_ok_and(|status| status.success())
 }
 
-fn temporary_notification_names(config: &Value) -> Vec<String> {
+fn cleanup_notification_names(config: &Value, folder_identity: &Value) -> Vec<String> {
     let Some(root) = config["locations"]
         .as_array()
         .and_then(|a| a.first())
@@ -302,9 +340,18 @@ fn temporary_notification_names(config: &Value) -> Vec<String> {
     let Some(age) = config["minimum_age_days"].as_u64().filter(|n| *n > 0) else {
         return Vec::new();
     };
+    if config["category"] == "folder"
+        && crate::cleaning::rule_folder_identity(std::path::Path::new(root))
+            .ok()
+            .as_ref()
+            != Some(folder_identity)
+    {
+        return Vec::new();
+    }
     let excluded = exclusions(config);
-    let Ok(simulation) = crate::cleaning::simulate_temporary(
+    let Ok(simulation) = crate::cleaning::simulate_cleanup_rule(
         std::path::Path::new(root),
+        config["category"].as_str().unwrap_or(""),
         age.saturating_mul(86400),
         &excluded,
     ) else {
@@ -427,7 +474,8 @@ where
     }
 }
 
-fn run_schedule(id: &str, scheduled: bool) -> Result<Value, String> {
+fn run_schedule(id: &str, input: &Value) -> Result<Value, String> {
+    let scheduled = input["scheduled"] == true;
     let _run_lock = ScheduleRunLock::acquire(id)?;
     let marker = cancel_marker(id)?;
     let _ = fs::remove_file(&marker);
@@ -468,11 +516,10 @@ fn run_schedule(id: &str, scheduled: bool) -> Result<Value, String> {
         .find(|v| v["id"].as_str() == Some(id))
         .cloned()
         .ok_or("schedule_not_found")?;
-    if scheduled
-        && (config["enabled"] != true
-            || config["paused"] == true
-            || config["active_revision"] != config["revision"])
-    {
+    let active = config["enabled"] == true
+        && config["paused"] != true
+        && config["active_revision"] == config["revision"];
+    if scheduled && !active {
         record_history(
             &mut store,
             json!({"id":id,"kind":config["kind"],"started_at":now(),"status":"skipped","reason":"schedule_inactive_or_stale"}),
@@ -480,51 +527,90 @@ fn run_schedule(id: &str, scheduled: bool) -> Result<Value, String> {
         save(&store)?;
         return Err("schedule_inactive_or_stale".into());
     }
-    let notify_names = if store.notifications["enabled"] == true
+    let mut folder_identity = &config["active_folder_identity"];
+    if !scheduled && config["kind"] == "rule" && config["category"] == "folder" && !active {
+        if input["confirmed"] != true {
+            return Err("confirmation_required".into());
+        }
+        let sim = &config["simulation"];
+        if input["revision"] != config["revision"]
+            || !simulation_is_current(&config)
+            || sim["folder_identity"].is_null()
+            || sim["state"] == "cancelled"
+        {
+            return Err("manual_simulation_required".into());
+        }
+        folder_identity = &sim["folder_identity"];
+    }
+    let started_at = now();
+    let spanish = crate::i18n::from_environment().code == "es";
+    let include_names = store.notifications["include_names"] == true;
+    let notify_result = notify_result_enabled(&config, &store.notifications);
+    if config["notify_execution"] == true {
+        desktop_notification(
+            notification_title(&config, include_names),
+            notification_status("started", spanish),
+            scheduled,
+        );
+    }
+    let notify_names = if notify_result
         && store.notifications["include_names"] == true
-        && active_login_session()
+        && (!scheduled || active_login_session())
         && config["kind"] == "rule"
     {
-        temporary_notification_names(&config)
+        cleanup_notification_names(&config, folder_identity)
     } else {
         Vec::new()
     };
-    let result = if config["kind"] == "rule" {
-        let root = config["locations"]
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(Value::as_str)
-            .ok_or("temporary_location_required")?;
-        let age = config["minimum_age_days"]
-            .as_u64()
-            .filter(|n| *n > 0)
-            .ok_or("minimum_age_required")?;
-        crate::cleaning::run_temporary(
-            std::path::Path::new(root),
-            age.saturating_mul(86400),
-            &exclusions(&config),
-        )?
-    } else {
-        let root = config["scope"]
-            .as_str()
-            .or_else(|| {
-                config["locations"]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(Value::as_str)
-            })
-            .ok_or("scan_scope_required")?;
-        crate::cleaning::scheduled_scan_summary(std::path::Path::new(root))?
+    let execution = (|| -> Result<Value, String> {
+        if config["kind"] == "rule" {
+            let root = config["locations"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .ok_or("temporary_location_required")?;
+            let age = config["minimum_age_days"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .ok_or("minimum_age_required")?;
+            let category = config["category"]
+                .as_str()
+                .ok_or("automatic_category_forbidden")?;
+            crate::cleaning::run_cleanup_rule(
+                std::path::Path::new(root),
+                category,
+                age.saturating_mul(86400),
+                &exclusions(&config),
+                folder_identity,
+            )
+        } else {
+            let root = config["scope"]
+                .as_str()
+                .or_else(|| {
+                    config["locations"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                })
+                .ok_or("scan_scope_required")?;
+            crate::cleaning::scheduled_scan_summary(std::path::Path::new(root))
+        }
+    })();
+    let (result, status, failure) = match execution {
+        Err(error) => (Value::Null, "failed", Some(error)),
+        Ok(result) => {
+            let status = if result["state"] == "cancelled" || result["cancelled"] == true {
+                "cancelled"
+            } else if result["state"] == "partial" || result["omitted"].as_u64().unwrap_or(0) > 0 {
+                "partial"
+            } else {
+                "complete"
+            };
+            (result, status, None)
+        }
     };
-    let status = if result["state"] == "cancelled" || result["cancelled"] == true {
-        "cancelled"
-    } else if result["state"] == "partial" || result["omitted"].as_u64().unwrap_or(0) > 0 {
-        "partial"
-    } else {
-        "complete"
-    };
-    let entry =
-        json!({"id":id,"kind":config["kind"],"started_at":now(),"result":result,"status":status});
+    let entry = json!({"id":id,"kind":config["kind"],"started_at":started_at,
+                       "result":result,"status":status,"reason":failure});
     record_history(&mut store, entry);
     let latest = store.history.first().cloned().unwrap_or(Value::Null);
     let schedule = store
@@ -535,12 +621,21 @@ fn run_schedule(id: &str, scheduled: bool) -> Result<Value, String> {
     schedule["last_result"] = latest;
     schedule["last_run_at"] = json!(now());
     let output = schedule.clone();
-    let preferences = store.notifications.clone();
-    let notification_result = output["last_result"]["result"].clone();
     save(&store)?;
     drop(_store_lock);
-    notify_if_enabled(&preferences, &config, &notification_result, &notify_names);
-    Ok(output)
+    if notify_result {
+        let title = notification_title(&config, include_names);
+        let message = notification_status(status, spanish);
+        let body = if failure.is_none() {
+            let (_, totals) =
+                notification_text(&config, &result, include_names, &notify_names, spanish);
+            format!("{message} {totals}")
+        } else {
+            message.to_owned()
+        };
+        desktop_notification(title, &body, scheduled);
+    }
+    failure.map_or(Ok(output), Err)
 }
 
 fn atomic_unit(path: &PathBuf, body: &str) -> Result<(), String> {
@@ -831,6 +926,15 @@ fn revision(v: &Value) -> String {
     format!("{:016x}", h)
 }
 
+fn update_notification_flags(schedule: &mut Value, input: &Value) -> Result<(), String> {
+    for key in ["notify_execution", "notify_result"] {
+        if let Some(value) = input.get(key) {
+            schedule[key] = json!(value.as_bool().ok_or("invalid_notification_preference")?);
+        }
+    }
+    Ok(())
+}
+
 fn validate(input: &Value, existing: Option<&Value>) -> Result<Value, String> {
     let kind = input
         .get("kind")
@@ -881,7 +985,7 @@ fn validate(input: &Value, existing: Option<&Value>) -> Result<Value, String> {
         .get("category")
         .and_then(Value::as_str)
         .or_else(|| existing.and_then(|v| v["category"].as_str()));
-    if kind == "rule" && category != Some("temporary") {
+    if kind == "rule" && !matches!(category, Some("temporary" | "folder")) {
         return Err("automatic_category_forbidden".into());
     }
     let mut out = existing.cloned().unwrap_or_else(|| json!({"id":id(),"created_at":now(),"enabled":false,"paused":false,"active_revision":null,"simulation":null,"last_result":null,"state":"inactive"}));
@@ -936,11 +1040,21 @@ fn validate(input: &Value, existing: Option<&Value>) -> Result<Value, String> {
         if out["minimum_age_days"].as_u64().unwrap_or(0) == 0 {
             return Err("minimum_age_required".into());
         }
-        if out["locations"]
-            .as_array()
-            .is_none_or(|a| a.len() != 1 || !a[0].is_string())
-        {
+        if out["locations"].as_array().is_none_or(|a| {
+            a.len() != 1
+                || !a[0]
+                    .as_str()
+                    .is_some_and(|path| std::path::Path::new(path).is_absolute())
+        }) {
             return Err("temporary_location_required".into());
+        }
+    }
+    update_notification_flags(&mut out, input)?;
+    if existing.is_none() {
+        for key in ["notify_execution", "notify_result"] {
+            if out[key].is_null() {
+                out[key] = json!(false);
+            }
         }
     }
     out["revision"] = json!(revision(&out));
@@ -1008,8 +1122,19 @@ fn schedule_run_state(id: &str) -> &'static str {
     }
 }
 
-fn decorated_schedule(schedule: &Value) -> Value {
+fn simulation_is_current(config: &Value) -> bool {
+    let sim = &config["simulation"];
+    !sim.is_null()
+        && sim["revision"] == config["revision"]
+        && sim["created_at"]
+            .as_u64()
+            .is_some_and(|created| created.saturating_add(86400) >= now())
+}
+
+fn decorated_schedule(schedule: &Value, preferences: &Value) -> Value {
     let mut result = schedule.clone();
+    result["notify_execution"] = json!(schedule["notify_execution"] == true);
+    result["notify_result"] = json!(notify_result_enabled(schedule, preferences));
     let timer = schedule["enabled"] == true;
     let state = if timer {
         timer_status(schedule["id"].as_str().unwrap_or(""))
@@ -1048,7 +1173,11 @@ pub fn dispatch(op: &str, input: &Value) -> Option<Result<Value, String>> {
         let mut s = load()?;
         match op {
             "schedule.list" => {
-                let schedules: Vec<_> = s.schedules.iter().map(decorated_schedule).collect();
+                let schedules: Vec<_> = s
+                    .schedules
+                    .iter()
+                    .map(|schedule| decorated_schedule(schedule, &s.notifications))
+                    .collect();
                 Ok(
                     json!({"schedules":schedules,"history_count":s.history.len(),"active_work":current_work()}),
                 )
@@ -1060,7 +1189,9 @@ pub fn dispatch(op: &str, input: &Value) -> Option<Result<Value, String>> {
                     .iter()
                     .find(|v| v["id"].as_str() == Some(id))
                     .ok_or("schedule_not_found")?;
-                Ok(json!({"schedule":decorated_schedule(schedule),"active_work":current_work()}))
+                Ok(
+                    json!({"schedule":decorated_schedule(schedule, &s.notifications),"active_work":current_work()}),
+                )
             }
             "schedule.create" => {
                 if s.schedules.len() >= MAX_SCHEDULES {
@@ -1073,6 +1204,14 @@ pub fn dispatch(op: &str, input: &Value) -> Option<Result<Value, String>> {
                 s.schedules.push(v.clone());
                 save(&s)?;
                 Ok(v)
+            }
+            "schedule.notifications" => {
+                let id = safe_id(input)?;
+                let task = find_mut(&mut s, id)?;
+                update_notification_flags(task, input)?;
+                let updated = task.clone();
+                save(&s)?;
+                Ok(updated)
             }
             "schedule.update" => {
                 let id = safe_id(input)?;
@@ -1113,9 +1252,6 @@ pub fn dispatch(op: &str, input: &Value) -> Option<Result<Value, String>> {
                 let id = safe_id(input)?.to_string();
                 let v = find_mut(&mut s, &id)?;
                 let simulation = if v["kind"] == "rule" {
-                    if v["category"] != "temporary" {
-                        return Err("automatic_category_forbidden".into());
-                    }
                     let root = v["locations"]
                         .as_array()
                         .and_then(|a| a.first())
@@ -1127,8 +1263,11 @@ pub fn dispatch(op: &str, input: &Value) -> Option<Result<Value, String>> {
                         .ok_or("minimum_age_required")?;
                     let _lock = crate::work::lock("schedule.simulate")?;
                     let excluded = exclusions(v);
-                    let mut result = crate::cleaning::simulate_temporary(
+                    let mut result = crate::cleaning::simulate_cleanup_rule(
                         std::path::Path::new(root),
+                        v["category"]
+                            .as_str()
+                            .ok_or("automatic_category_forbidden")?,
                         age.saturating_mul(86400),
                         &excluded,
                     )?;
@@ -1161,18 +1300,16 @@ pub fn dispatch(op: &str, input: &Value) -> Option<Result<Value, String>> {
                 if input.get("revision").and_then(Value::as_str) != v["revision"].as_str() {
                     return Err("simulation_revision_required".into());
                 }
-                if sim.is_null()
-                    || sim["revision"] != v["revision"]
-                    || sim["created_at"]
-                        .as_u64()
-                        .unwrap_or(0)
-                        .saturating_add(86400)
-                        < now()
+                if !simulation_is_current(v) {
+                    return Err("simulation_required_or_stale".into());
+                }
+                if v["category"] == "folder"
+                    && (sim["folder_identity"].is_null() || sim["state"] == "cancelled")
                 {
                     return Err("simulation_required_or_stale".into());
                 }
                 if v["kind"] == "rule"
-                    && (v["category"] != "temporary"
+                    && (!matches!(v["category"].as_str(), Some("temporary" | "folder"))
                         || v["minimum_age_days"].as_u64().unwrap_or(0) == 0)
                 {
                     return Err("automatic_category_forbidden".into());
@@ -1190,6 +1327,7 @@ pub fn dispatch(op: &str, input: &Value) -> Option<Result<Value, String>> {
                 v["paused"] = json!(false);
                 v["state"] = json!("active");
                 v["active_revision"] = config["revision"].clone();
+                v["active_folder_identity"] = config["simulation"]["folder_identity"].clone();
                 let result = v.clone();
                 save(&s)?;
                 Ok(result)
@@ -1220,9 +1358,10 @@ pub fn dispatch(op: &str, input: &Value) -> Option<Result<Value, String>> {
                         v["paused"] = json!(false);
                         v["state"] = json!("inactive");
                         v["active_revision"] = Value::Null;
+                        v["active_folder_identity"] = Value::Null;
                     }
                     "schedule.run" => {
-                        return run_schedule(&id, input["scheduled"] == true);
+                        return run_schedule(&id, input);
                     }
                     "schedule.cancel" => {
                         return request_schedule_cancel(&id);
@@ -1280,7 +1419,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_rules_are_limited_to_temporary_files() {
+    fn automatic_rules_accept_explicit_folder_scopes() {
         let base = json!({"kind":"rule","category":"temporary","frequency":"weekly","time":"03:15","timezone":"local","locations":["/tmp/cleanit"],"minimum_age_days":7});
         assert!(validate(&base, None).is_ok());
         let mut personal = base.clone();
@@ -1455,10 +1594,10 @@ mod tests {
     fn notifications_default_to_aggregates_and_only_add_names_when_enabled() {
         let config = json!({"kind":"rule","name":"Temp cleanup"});
         let result = json!({"trashed":3,"omitted":1});
-        let aggregate = notification_text(&config, &result, false, &["draft.tmp".into()]);
+        let aggregate = notification_text(&config, &result, false, &["draft.tmp".into()], false);
         assert_eq!(aggregate.0, "Cleanit");
         assert_eq!(aggregate.1, "3 sent to Trash, 1 skipped.");
-        let with_names = notification_text(&config, &result, true, &["draft.tmp".into()]);
+        let with_names = notification_text(&config, &result, true, &["draft.tmp".into()], false);
         assert_eq!(with_names.0, "Temp cleanup");
         assert!(with_names.1.ends_with("Candidates: draft.tmp."));
     }

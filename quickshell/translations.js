@@ -57,6 +57,17 @@ function translate(language, key, value) {
 // English source strings are keys for the screen catalogs.
 const screens = {
     "es": {
+        "Run cleanup once": "Ejecutar la limpieza una vez",
+        "Run the simulated rule once and move eligible files to Trash.": "Ejecutá la regla simulada una sola vez y enviá los archivos elegibles a la Papelera.",
+        "Notify when execution starts": "Notificar ejecución",
+        "Notify execution result": "Notificar resultado de ejecución",
+        "Task notifications": "Notificaciones de la tarea",
+        "Choose when to receive desktop notifications in each task.": "Elegí en cada tarea cuándo querés recibir notificaciones del sistema.",
+        "Failed": "Falló",
+        "Folder cleanup rule": "Regla de limpieza de carpeta",
+        "Choose a folder. This rule can move files you own to Trash when they meet the age and exclusion settings, including personal files.": "Elegí una carpeta. La regla puede enviar archivos tuyos a la Papelera, incluidos archivos personales, si cumplen la antigüedad y las exclusiones configuradas.",
+        "The schedule will run automatically at the specified frequency. Cleanup rules move eligible files in the chosen folder to Trash.": "La tarea se ejecutará según la frecuencia indicada. Las reglas envían a la Papelera los archivos elegibles de la carpeta elegida.",
+        "Files you own": "Archivos propios",
         "Add folder…": "Agregar carpeta…",
         "Remove": "Quitar",
         "Back to folders": "Volver a las carpetas",
@@ -237,6 +248,7 @@ const screens = {
         "Network drive excluded": "Unidad de red excluida",
         "New scheduled scan": "Nuevo análisis programado",
         "No automatic rules.": "No hay reglas automáticas.",
+        "No files": "Sin archivos",
         "No files found.": "No se encontraron archivos.",
         "No files match the filters": "Ningún archivo cumple los filtros",
         "No folder selected": "Ninguna carpeta seleccionada",
@@ -341,6 +353,7 @@ const errors = {
         "work-changed": "The active job has changed.",
         "engine-unavailable": "Could not start the Cleanit engine.",
         root_unavailable: "The selected folder is unavailable.",
+        scheduled_folder_changed: "The folder changed since the simulation. Deactivate the rule and simulate it again.",
         external_volume_excluded: "Network and removable drives are excluded by default.",
         root_not_directory: "Choose a directory to analyze.",
         root_not_owned: "The selected directory is owned by another user.",
@@ -367,6 +380,7 @@ const errors = {
         temporary_root_not_allowed: "Choose the Cleanit temporary directory.",
         minimum_age_required: "Enter a minimum age in days.",
         simulation_required_or_stale: "Run the simulation again before activating the task.",
+        manual_simulation_required: "Run the simulation again before running this rule.",
         schedule_must_be_deactivated_before_edit: "Deactivate the task before editing it.",
         user_systemd_operation_failed: "The user systemd manager could not complete the operation.",
         no_active_login_session: "The scheduled job was skipped because no active session was found."
@@ -377,6 +391,7 @@ const errors = {
         "work-changed": "El trabajo activo cambió.",
         "engine-unavailable": "No se pudo iniciar el motor de Cleanit.",
         root_unavailable: "La carpeta seleccionada no está disponible.",
+        scheduled_folder_changed: "La carpeta cambió desde la simulación. Desactivá la regla y simulala de nuevo.",
         external_volume_excluded: "Las unidades de red y extraíbles quedan excluidas por defecto.",
         root_not_directory: "Elegí un directorio para analizar.",
         root_not_owned: "El directorio seleccionado pertenece a otro usuario.",
@@ -403,6 +418,7 @@ const errors = {
         temporary_root_not_allowed: "Elegí el directorio temporal de Cleanit.",
         minimum_age_required: "Ingresá una antigüedad mínima en días.",
         simulation_required_or_stale: "Volvé a simular la tarea antes de activarla.",
+        manual_simulation_required: "Volvé a simular la regla antes de ejecutarla.",
         schedule_must_be_deactivated_before_edit: "Desactivá la tarea antes de editarla.",
         user_systemd_operation_failed: "El gestor de systemd del usuario no pudo completar la operación.",
         no_active_login_session: "Se omitió el trabajo programado porque no había una sesión activa."

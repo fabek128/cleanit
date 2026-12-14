@@ -28,6 +28,11 @@ Item {
         const selection = groupSelections[id]
         return selection.all || selection.selected_ids.length > 0
     }).length
+    readonly property var cleanupGroups: groups.filter(group => {
+        const choice = selectionFor(group)
+        return choice.all ? (group.scan?.totals?.files || 0) > choice.excluded_ids.length
+            : choice.selected_ids.length > 0
+    }).map(group => Object.assign({manifest_id: group.scan.manifest_id}, selectionFor(group)))
     property var trash: null
     property var scan: null
     property var selected: []
@@ -159,13 +164,10 @@ Item {
     }
 
     function prepareGroups() {
-        if (busy || selectedGroupCount === 0)
+        if (busy || cleanupGroups.length === 0)
             return
         busy = true; error = null; busyState(true, tr("Preparing confirmation"))
-        const selection = Object.entries(groupSelections).filter(([, choice]) =>
-            choice.all || choice.selected_ids.length > 0)
-            .map(([manifest_id, choice]) => Object.assign({manifest_id}, choice))
-        engine.call("clean.groups.preview", {groups: selection}, (data, failure) => {
+        engine.call("clean.groups.preview", {groups: cleanupGroups}, (data, failure) => {
             busy = false; busyState(false, "")
             if (failure)
                 error = failure
@@ -656,9 +658,13 @@ Item {
                                                     return choice.excluded_ids.length ? Qt.PartiallyChecked : Qt.Checked
                                                 return choice.selected_ids.length ? Qt.PartiallyChecked : Qt.Unchecked
                                             }
-                                            enabled: !page.busy && !!groupRow.modelData.scan?.totals?.files
+                                            enabled: !page.busy && !!groupRow.modelData.scan
                                             nextCheckState: () => checkState === Qt.Checked ? Qt.Unchecked : Qt.Checked
-                                            onToggled: page.setGroup(groupRow.modelData, checkState === Qt.Checked)
+                                            onClicked: {
+                                                const choice = page.selectionFor(groupRow.modelData)
+                                                page.setGroup(groupRow.modelData, !choice.all || choice.excluded_ids.length > 0)
+                                            }
+                                            objectName: "cleanup-group-" + groupRow.modelData.name
                                             Accessible.name: groupRow.modelData.name
                                         }
                                         AbstractButton {
@@ -678,7 +684,14 @@ Item {
                                             }
                                         }
                                         Caption { theme: page.theme; text: page.tr(groupRow.modelData.rule?.label || (page.category === "cache" ? "Regenerable cache" : "Age rule")); Layout.preferredWidth: 138; visible: page.width >= 1140 && page.category !== "personal"; elide: Text.ElideRight; muted: true; font.pixelSize: 11 }
-                                        Caption { theme: page.theme; text: String(groupRow.modelData.scan?.totals?.files ?? "—"); Layout.preferredWidth: 78 }
+                                        Caption {
+                                            theme: page.theme
+                                            readonly property var count: groupRow.modelData.scan?.totals?.files
+                                            text: count === 0 ? page.tr("No files") : String(count ?? "—")
+                                            muted: count === 0
+                                            Layout.preferredWidth: 78
+                                            wrapMode: Text.Wrap
+                                        }
                                         Caption { theme: page.theme; text: page.size(groupRow.modelData.estimate_bytes); Layout.preferredWidth: 78 }
                                     }
                                 }
@@ -688,7 +701,7 @@ Item {
                             Layout.fillWidth: true
                             Caption { theme: page.theme; text: page.selectedGroupCount + page.tr(" groups selected"); Layout.fillWidth: true; muted: true }
                             CleanButton { theme: page.theme; text: page.tr("Analyze again"); enabled: !page.busy; onClicked: page.analyzeGroups() }
-                            CleanButton { theme: page.theme; primary: true; text: page.tr("Continue to clean"); enabled: page.selectedGroupCount > 0 && !page.busy; onClicked: page.prepareGroups() }
+                            CleanButton { theme: page.theme; primary: true; objectName: "continue-group-cleanup"; text: page.tr("Continue to clean"); enabled: page.cleanupGroups.length > 0 && !page.busy; onClicked: page.prepareGroups() }
                         }
                     }
                     ColumnLayout {
@@ -752,6 +765,14 @@ Item {
                 Caption { theme: page.theme; visible: !!page.focusedEntry && !page.grouped; text: page.tr("Size  ") + page.size(page.focusedEntry?.logical_bytes) }
                 Caption { theme: page.theme; visible: !!page.focusedEntry && !page.grouped; text: page.tr("Modified  ") + Format.at(page.focusedEntry?.modified_unix, page.language) }
                 Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.tr("Destination: Trash. Files are checked again before moving.") }
+                Caption {
+                    visible: page.grouped && page.scan?.totals?.files === 0
+                    theme: page.theme
+                    muted: true
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: page.tr("No files found.")
+                }
                 ListView {
                     visible: page.grouped
                     Layout.fillWidth: true

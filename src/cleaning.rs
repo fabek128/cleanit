@@ -257,7 +257,7 @@ fn write_scan_manifest(
 }
 
 fn scan(input: &Value) -> Result<Value, String> {
-    scan_with_retention(input, true)
+    scan_with_retention(input, true, false)
 }
 
 pub(crate) fn prune_group_history() -> Result<(), String> {
@@ -266,14 +266,21 @@ pub(crate) fn prune_group_history() -> Result<(), String> {
 }
 
 pub(crate) fn scan_group(input: &Value) -> Result<Value, String> {
-    scan_with_retention(input, false)
+    scan_with_retention(input, false, false)
 }
 
-fn scan_with_retention(input: &Value, prune_history: bool) -> Result<Value, String> {
+fn scan_with_retention(
+    input: &Value,
+    prune_history: bool,
+    folder_rule: bool,
+) -> Result<Value, String> {
     let category = input
         .get("category")
         .and_then(Value::as_str)
         .unwrap_or("personal");
+    if category == "folder-rule" && !folder_rule {
+        return Err(error("root_not_allowed"));
+    }
     let requested = if input.get("root_bytes_hex").is_some() {
         path_from_hex(&input["root_bytes_hex"])?
     } else {
@@ -282,7 +289,8 @@ fn scan_with_retention(input: &Value, prune_history: bool) -> Result<Value, Stri
     if !requested.is_absolute() {
         return Err(error("invalid_parameter"));
     }
-    let allow_external = category == "analysis" && input["include_external"] == true;
+    let allow_external =
+        folder_rule || (category == "analysis" && input["include_external"] == true);
     if !allow_external && crate::inventory::is_external_path(&requested) {
         return Err(error("external_volume_excluded"));
     }
@@ -389,8 +397,10 @@ fn scan_with_retention(input: &Value, prune_history: bool) -> Result<Value, Stri
             if !crate::rules::allows_file(category, &root, &path, &meta) {
                 continue;
             }
-            if matches!(category, "personal" | "development" | "temporary" | "cache")
-                && meta.uid() != uid
+            if matches!(
+                category,
+                "personal" | "development" | "temporary" | "cache" | "folder-rule"
+            ) && meta.uid() != uid
             {
                 partial.insert("other_owner");
                 continue;
@@ -461,14 +471,47 @@ fn recognized_temporary_root(root: &Path) -> Result<PathBuf, String> {
     Ok(selected)
 }
 
-/// Simulate a scheduled rule in a recognized temporary directory.
-pub(crate) fn simulate_temporary(
+pub(crate) fn rule_folder_identity(path: &Path) -> Result<Value, String> {
+    if !path.is_absolute() {
+        return Err(error("invalid_parameter"));
+    }
+    let directory = path.canonicalize().map_err(|_| error("root_unavailable"))?;
+    let metadata = fs::metadata(&directory).map_err(|_| error("root_unavailable"))?;
+    if !metadata.is_dir() {
+        return Err(error("root_not_directory"));
+    }
+    Ok(json!({"path":directory,"device":metadata.dev(),"inode":metadata.ino()}))
+}
+
+/// Simulate an automatic cleanup rule without moving any files.
+pub(crate) fn simulate_cleanup_rule(
     root: &Path,
+    category: &str,
     min_age_seconds: u64,
     exclusions: &[String],
 ) -> Result<Value, String> {
-    let root = recognized_temporary_root(root)?;
-    let mut result = scan(&json!({"root":root,"category":"temporary","page_size":MAX_PAGE}))?;
+    let identity = match category {
+        "temporary" => None,
+        "folder" => Some(rule_folder_identity(root)?),
+        _ => return Err(error("automatic_category_forbidden")),
+    };
+    let mut result = if let Some(identity) = &identity {
+        let folder = identity["path"].as_str().ok_or("root_unavailable")?;
+        scan_with_retention(
+            &json!({"root":folder,"category":"folder-rule","page_size":MAX_PAGE}),
+            true,
+            true,
+        )?
+    } else {
+        let root = recognized_temporary_root(root)?;
+        scan(&json!({"root":root,"category":"temporary","page_size":MAX_PAGE}))?
+    };
+    if let Some(identity) = identity {
+        if rule_folder_identity(root)? != identity {
+            return Err(error("scheduled_folder_changed"));
+        }
+        result["folder_identity"] = identity;
+    }
     let id = result["manifest_id"]
         .as_str()
         .ok_or_else(|| error("invalid_manifest"))?
@@ -514,13 +557,21 @@ pub(crate) fn simulate_temporary(
     Ok(result)
 }
 
-/// Re-evaluate a scheduled temporary rule immediately before moving its matches to Trash.
-pub(crate) fn run_temporary(
+/// Re-evaluate eligibility immediately before moving files to Trash.
+pub(crate) fn run_cleanup_rule(
     root: &Path,
+    category: &str,
     min_age_seconds: u64,
     exclusions: &[String],
+    approved_identity: &Value,
 ) -> Result<Value, String> {
-    let simulation = simulate_temporary(root, min_age_seconds, exclusions)?;
+    if category == "folder" && &rule_folder_identity(root)? != approved_identity {
+        return Err(error("scheduled_folder_changed"));
+    }
+    let simulation = simulate_cleanup_rule(root, category, min_age_seconds, exclusions)?;
+    if category == "folder" && &simulation["folder_identity"] != approved_identity {
+        return Err(error("scheduled_folder_changed"));
+    }
     let ids = simulation["candidates"]
         .as_array()
         .cloned()
