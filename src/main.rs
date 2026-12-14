@@ -1,15 +1,25 @@
-//! Cleanit: núcleo de estado de solo lectura.
+//! Cleanit: almacenamiento y mantenimiento en Linux.
 //!
 //! Uso:
 //!   cleanit status      Imprime el estado en formato `clave=valor`, una línea por clave.
 //!   cleanit --version   Imprime la versión del binario.
 //!
-//! Este binario no borra, no escribe en disco, no abre red y no crea procesos
-//! en segundo plano. Solo lee metadatos básicos del sistema.
+//!   cleanit api OP [JSON|-]   Ejecuta una operación del motor.
 
 use std::env;
 use std::fs;
 use std::process::ExitCode;
+
+mod api;
+mod cleaning;
+mod groups;
+mod i18n;
+mod inventory;
+mod paths;
+mod rules;
+mod schedule;
+mod trash;
+mod work;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const OS_RELEASE_PATH: &str = "/etc/os-release";
@@ -55,20 +65,24 @@ fn render_status(status: &Status) -> String {
     )
 }
 
-fn run(args: &[String]) -> Result<String, String> {
+fn run(args: &[String], messages: &i18n::Messages) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("status") if args.len() == 1 => Ok(render_status(&collect_status())),
         Some("--version") | Some("-V") if args.len() == 1 => Ok(format!("cleanit {VERSION}\n")),
         Some(other) => Err(format!(
-            "argumento no reconocido: `{other}`. Uso: cleanit status | cleanit --version"
+            "{}: `{other}`. {}",
+            messages.invalid_argument, messages.usage
         )),
-        None => Err("uso: cleanit status | cleanit --version".to_string()),
+        None => Err(messages.usage.to_string()),
     }
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    match run(&args) {
+    if args.first().is_some_and(|arg| arg == "api") {
+        return api::run(&args[1..]);
+    }
+    match run(&args, i18n::from_environment()) {
         Ok(out) => {
             print!("{out}");
             ExitCode::SUCCESS
@@ -114,20 +128,33 @@ mod tests {
 
     #[test]
     fn version_flag_prints_package_version() {
-        let out = run(&["--version".to_string()]).expect("version ok");
+        let out = run(&["--version".to_string()], i18n::for_locale("en")).expect("version ok");
         assert_eq!(out, format!("cleanit {VERSION}\n"));
     }
 
     #[test]
     fn status_command_is_read_only_and_ready() {
-        let out = run(&["status".to_string()]).expect("status ok");
+        let args = ["status".to_string()];
+        let out = run(&args, i18n::for_locale("en")).expect("status ok");
         assert!(out.starts_with("state=ready\n"));
         assert!(out.contains(&format!("version={VERSION}\n")));
+        assert_eq!(run(&args, i18n::for_locale("es")).expect("status ok"), out);
     }
 
     #[test]
-    fn unknown_argument_is_error() {
-        assert!(run(&["clean".to_string()]).is_err());
-        assert!(run(&[]).is_err());
+    fn argument_errors_are_localized() {
+        let args = ["clean".to_string()];
+        let en = i18n::for_locale("en");
+        let es = i18n::for_locale("es");
+        assert_eq!(
+            run(&args, en).unwrap_err(),
+            "unrecognized argument: `clean`. Usage: cleanit status | cleanit --version"
+        );
+        assert_eq!(
+            run(&args, es).unwrap_err(),
+            "argumento no reconocido: `clean`. Uso: cleanit status | cleanit --version"
+        );
+        assert_eq!(run(&[], en).unwrap_err(), en.usage);
+        assert_eq!(run(&[], es).unwrap_err(), es.usage);
     }
 }
