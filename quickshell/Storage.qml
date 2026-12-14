@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Quickshell
 import "format.js" as Format
 import "translations.js" as Translations
 
@@ -13,25 +14,17 @@ Item {
     property var devices: []
     property var folders: []
     property var selected: null
-    property var folder: null
-    property var scan: null
-    property var cache: ({})
+    // Folder summarized in the sidebar ({ path, path_bytes_hex, includeExternal, fromPartition }).
+    property var preview: null
+    // Folder open in the full-page explorer (the preview plus `focus_hex`), or null.
+    property var exploring: null
     property var error: null
-    property bool busy: false
     property bool narrow: width < 850
     property bool showDetail: false
     // "chart" is the default graphical overview; "detail" is the device list.
     property string overviewMode: "chart"
     property string chartType: "pie"
-    property string search: ""
-    property string age: ""
-    property string minimumSize: ""
-    property string fileType: ""
-    property string order: "size"
-    property bool includeExternal: false
     property var mountingWatcher: null
-    readonly property var entries: scan?.entries || []
-    property int pageRequest: 0
     signal busyState(bool active, string label)
 
     function tr(es, en) { return en === undefined ? Translations.screen(language, es)
@@ -78,70 +71,26 @@ Item {
         })
     }
 
-    function selectFolder(item) {
-        folder = item
-        scan = cache[item.path] || null
-        ++pageRequest
-        filters.stop()
-        search = ""
-        age = ""
-        minimumSize = ""
-        fileType = ""
-        includeExternal = false
+    // Shows a folder's summary in the sidebar; "View detail" opens the explorer.
+    function explore(item) {
+        preview = { path: item.path, path_bytes_hex: item.path_bytes_hex, includeExternal: item.includeExternal === true,
+                    fromPartition: item.fromPartition === true }
         showDetail = true
+        if (sidebarLoader.item?.panel)
+            sidebarLoader.item.open(preview)
     }
 
-    function analyze() {
-        if (!folder || busy)
-            return
-        const target = folder.path
-        busy = true
-        error = null
-        busyState(true, tr("Folder analysis"))
-        engine.call("clean.scan", { root: target, root_bytes_hex: folder.path_bytes_hex,
-                        category: "analysis", page_size: 100, include_external: includeExternal }, (data, failure) => {
-            busy = false
+    function openDetail(hex) {
+        exploring = Object.assign({}, preview, { focus_hex: hex || "" })
+    }
+
+    // Leaving the folder summary cancels its analysis if it is still running.
+    function closePreview() {
+        if (sidebarLoader.item?.panel && sidebarLoader.item.scanning) {
+            sidebarLoader.item.cancel()
             busyState(false, "")
-            if (failure) {
-                error = failure
-                return
-            }
-            const result = Object.assign({}, data, {scanned_at: Math.floor(Date.now() / 1000)})
-            cache[target] = result
-            if (folder?.path === target)
-                scan = result
-        })
-    }
-
-    function fetchPage(append) {
-        if (!scan?.manifest_id || (append && scan.next_cursor === null))
-            return
-        const previous = scan
-        const serial = ++pageRequest
-        const payload = { manifest_id: scan.manifest_id, cursor: append ? scan.next_cursor : 0,
-                          page_size: 100, query: search.trim(), order }
-        if (age.length)
-            payload.older_than_days = Number(age)
-        if (minimumSize.length)
-            payload.min_bytes = Math.floor(Number(minimumSize) * 1000000)
-        if (fileType.trim().length)
-            payload.type = fileType.trim()
-        engine.call("clean.page", payload, (data, failure) => {
-            if (serial !== pageRequest || scan !== previous)
-                return
-            if (failure)
-                error = failure
-            else
-                scan = Object.assign({}, previous, data, {
-                    entries: append ? previous.entries.concat(data.entries || []) : data.entries || []
-                })
-        })
-    }
-
-    Timer {
-        id: filters
-        interval: 250
-        onTriggered: page.fetchPage(false)
+        }
+        preview = null
     }
 
     function watchMounts() {
@@ -166,8 +115,8 @@ Item {
         refresh()
         watchMounts()
     }
-    Shortcut { sequence: "F5"; enabled: page.visible; onActivated: page.refresh() }
-    Shortcut { sequence: "Escape"; enabled: page.visible && page.narrow && page.showDetail
+    Shortcut { sequence: "F5"; enabled: page.visible && !page.exploring; onActivated: page.refresh() }
+    Shortcut { sequence: "Escape"; enabled: page.visible && !page.exploring && page.narrow && page.showDetail
         onActivated: page.showDetail = false
     }
 
@@ -181,15 +130,39 @@ Item {
                     if (failure)
                         error = failure
                     else
-                        selectFolder(data.folder)
+                        explore(data.folder)
                 })
             }
         })
     }
 
+    Loader {
+        id: explorerLoader
+        anchors.fill: parent
+        active: page.exploring !== null
+        visible: active
+        sourceComponent: FolderExplorer {
+            objectName: "folder-explorer"
+            theme: page.theme
+            engine: page.engine
+            language: page.language
+            onClosed: {
+                // Leaving cancels a running analysis instead of leaving it orphaned.
+                if (scanning) {
+                    cancel()
+                    page.busyState(false, "")
+                }
+                page.exploring = null
+            }
+            onBusyState: (active, label) => page.busyState(active, label)
+            Component.onCompleted: open(page.exploring)
+        }
+    }
+
     RowLayout {
         anchors.fill: parent
         spacing: 0
+        visible: page.exploring === null
 
         ScrollView {
             id: overview
@@ -314,11 +287,11 @@ Item {
                     theme: page.theme
                     language: page.language
                     devices: page.devices
-                    selectedId: page.folder === null ? page.selected?.id || "" : ""
+                    selectedId: page.selected?.id || ""
                     chartType: page.chartType
                     onPicked: entry => {
+                        page.closePreview()
                         page.selected = entry
-                        page.folder = null
                         page.showDetail = true
                     }
                 }
@@ -388,14 +361,14 @@ Item {
                                 hoverEnabled: true
                                 Accessible.name: entry.mountpoint || entry.source || ""
                                 onClicked: {
+                                    page.closePreview()
                                     page.selected = entry
-                                    page.folder = null
                                     page.showDetail = true
                                 }
                                 background: Rectangle {
-                                    color: page.folder === null && page.selected?.id === partition.entry.id
+                                    color: page.selected?.id === partition.entry.id
                                         ? page.theme.selected : partition.hovered ? page.theme.surface : "transparent"
-                                    border.width: partition.visualFocus ? 2 : page.selected?.id === partition.entry.id && !page.folder ? 1 : 0
+                                    border.width: partition.visualFocus ? 2 : page.selected?.id === partition.entry.id ? 1 : 0
                                     border.color: page.theme.accent
                                 }
                                 contentItem: RowLayout {
@@ -461,7 +434,7 @@ Item {
                     Layout.leftMargin: 18
                     spacing: 12
                     Caption { theme: page.theme; text: page.tr("Folders"); font.bold: true; font.pixelSize: 15 }
-                    Caption { theme: page.theme; text: page.tr("Analysis is always on demand."); muted: true }
+                    Caption { theme: page.theme; text: page.tr("Open any folder and explore it level by level."); muted: true }
                 }
                 GridLayout {
                     Layout.fillWidth: true
@@ -471,6 +444,21 @@ Item {
                     columns: page.narrow ? 2 : 4
                     rowSpacing: 8
                     columnSpacing: 8
+                    CleanButton {
+                        objectName: "storage-explore-home"
+                        theme: page.theme
+                        Layout.fillWidth: true
+                        iconPath: "M3 11 12 4l9 7v9H3z"
+                        alignLeft: true
+                        text: page.tr("Home folder")
+                        Layout.preferredHeight: 38
+                        onClicked: page.engine.call("folder-info", { path: Quickshell.env("HOME") }, (data, failure) => {
+                            if (failure)
+                                page.error = failure
+                            else
+                                page.explore(data.folder)
+                        })
+                    }
                     Repeater {
                         model: page.folders
                         delegate: CleanButton {
@@ -482,7 +470,7 @@ Item {
                             text: page.folderName(modelData)
                             Layout.preferredHeight: 38
                             enabled: modelData.available
-                            onClicked: page.selectFolder(modelData)
+                            onClicked: page.explore(modelData)
                         }
                     }
                     CleanButton {
@@ -491,7 +479,7 @@ Item {
                         iconPath: "M12 5v14M5 12h14"
                         alignLeft: true
                         text: page.tr("Choose folder…")
-                        Layout.columnSpan: 2
+                        Layout.columnSpan: 1
                         Layout.preferredHeight: 38
                         onClicked: page.openFolderChooser()
                     }
@@ -500,7 +488,7 @@ Item {
         }
 
         Rectangle {
-            visible: (!page.narrow || page.showDetail) && (page.selected !== null || page.folder !== null)
+            visible: (!page.narrow || page.showDetail) && (page.selected !== null || page.preview !== null)
             // The detail panel gives way to the charts on smaller windows.
             Layout.preferredWidth: Math.round(Math.max(320, Math.min(420, page.width * 0.38)))
             Layout.fillWidth: page.narrow
@@ -525,10 +513,18 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
                         CleanButton { theme: page.theme; visible: page.narrow; text: page.tr("‹ Back"); onClicked: page.showDetail = false }
+                        CleanButton {
+                            objectName: "storage-preview-back"
+                            theme: page.theme
+                            visible: page.preview?.fromPartition === true
+                            text: "‹ " + (page.selected?.device || page.selected?.source || "").split("/").pop()
+                            Accessible.name: page.tr("Back to the partition")
+                            onClicked: page.closePreview()
+                        }
                         Caption {
                             theme: page.theme
                             muted: true
-                            text: page.folder ? page.tr("Folders › ") + page.folderName(page.folder)
+                            text: page.preview ? (page.preview.fromPartition ? page.tr("Contents") : page.tr("Folders"))
                                 : (page.selected?.model || page.selected?.group || page.selected?.source || "")
                                     + (page.selected?.device ? " › " + page.selected.device.split("/").pop() : "")
                             font.pixelSize: 12
@@ -544,16 +540,15 @@ Item {
                         color: page.theme.border
                     }
                     RowLayout {
+                        visible: !page.preview
                         spacing: 10
                         Caption {
                             theme: page.theme
                             font.pixelSize: 18
                             font.bold: true
-                            text: page.folder ? page.folderName(page.folder)
-                                : (page.selected?.device || page.selected?.source || "").split("/").pop()
+                            text: (page.selected?.device || page.selected?.source || "").split("/").pop()
                         }
                         Rectangle {
-                            visible: !page.folder
                             color: "transparent"
                             border.color: badge.color
                             implicitWidth: badge.implicitWidth + 14
@@ -571,8 +566,9 @@ Item {
                     }
 
                     Loader {
+                        id: sidebarLoader
                         Layout.fillWidth: true
-                        sourceComponent: page.folder ? folderDetail : partitionDetail
+                        sourceComponent: page.preview ? folderPanel : partitionDetail
                     }
                 }
             }
@@ -589,6 +585,20 @@ Item {
         case "music": return tr("Music")
         case "videos": return tr("Videos")
         default: return item?.path?.split("/").filter(Boolean).pop() || item?.label || ""
+        }
+    }
+
+    Component {
+        id: folderPanel
+        FolderExplorer {
+            objectName: "folder-panel"
+            mode: "panel"
+            theme: page.theme
+            engine: page.engine
+            language: page.language
+            onBusyState: (active, label) => page.busyState(active, label)
+            onDetailRequested: hex => page.openDetail(hex)
+            Component.onCompleted: open(page.preview)
         }
     }
 
@@ -719,16 +729,15 @@ Item {
                 color: page.theme.warning
             }
             CleanButton {
-                visible: (page.selected?.connection === "network" || page.selected?.removable === true)
-                    && Boolean(page.selected?.mountpoint)
+                objectName: "storage-explore-volume"
+                visible: Boolean(page.selected?.mountpoint) && page.selected?.mounted !== false
                 theme: page.theme
-                text: page.tr("Include this time only")
-                onClicked: {
-                    page.selectFolder({ path: page.selected.mountpoint, path_bytes_hex: page.selected.mountpoint_bytes_hex,
-                                        id: "custom", custom: true })
-                    page.includeExternal = true
-                    page.analyze()
-                }
+                primary: true
+                iconPath: "M3 6h7l2 2h9v11H3z"
+                text: (page.selected?.connection === "network" || page.selected?.removable === true)
+                    ? page.tr("Explore this time only") : page.tr("Explore contents")
+                onClicked: page.explore({ path: page.selected.mountpoint, path_bytes_hex: page.selected.mountpoint_bytes_hex, fromPartition: true,
+                                          includeExternal: page.selected.connection === "network" || page.selected.removable === true })
             }
             Caption {
                 theme: page.theme
@@ -740,18 +749,6 @@ Item {
         }
     }
 
-    function consumerType(item) {
-        const extension = String(item.relative_path || item.path || "").split(".").pop().toLowerCase()
-        switch (extension) {
-        case "iso": return tr("Disk image")
-        case "mp4": case "mkv": case "webm": case "mov": return tr("Video")
-        case "zip": case "gz": case "xz": case "zst": case "tar": return tr("Archive")
-        case "csv": case "json": return tr("Data")
-        case "pdf": case "odt": case "txt": return tr("Document")
-        default: return tr("File")
-        }
-    }
-
     function connection(item) {
         switch (item?.connection) {
         case "network": return tr("Network")
@@ -759,183 +756,6 @@ Item {
         case "local": return tr("Internal") + (item.transport ? " · " + item.transport.toUpperCase() : "")
         case "virtual": return tr("Virtual")
         default: return "—"
-        }
-    }
-
-    Component {
-        id: folderDetail
-        ColumnLayout {
-            spacing: 12
-            Caption {
-                theme: page.theme
-                text: page.folder?.path || ""
-                muted: true
-                Layout.fillWidth: true
-                wrapMode: Text.WrapAnywhere
-            }
-            GridLayout {
-                columns: page.narrow ? 2 : 4
-                Layout.fillWidth: true
-                rowSpacing: 8
-                columnSpacing: 8
-                Repeater {
-                    model: [
-                        page.tr("Logical size"), page.size(page.scan?.totals?.logical_bytes),
-                        page.tr("On disk"), page.size(page.scan?.totals?.allocated_bytes),
-                        page.tr("Files"), String(page.scan?.totals?.files ?? "—"),
-                        page.tr("Subcarpetas", "Folders"), String(page.scan?.totals?.directories ?? "—"),
-                        page.tr("Modified"), Format.at(page.folder?.modified_unix_seconds, page.language),
-                        page.narrow ? page.tr("Last calculation") : page.tr("Type"),
-                        page.narrow ? Format.at(page.scan?.scanned_at, page.language)
-                            : page.folder?.custom ? page.tr("Custom") : "XDG"
-                    ]
-                    delegate: Caption {
-                        required property int index
-                        required property string modelData
-                        theme: page.theme
-                        text: modelData
-                        muted: index % 2 === 0
-                        Layout.fillWidth: index % 2 === 1
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
-                    }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                CleanButton {
-                    theme: page.theme
-                    text: page.busy ? page.tr("Cancel scan")
-                        : page.scan ? page.tr("Scan again") : page.tr("Analyze folder")
-                    onClicked: page.busy ? page.engine.call("work.cancel", {}, null) : page.analyze()
-                }
-                CleanButton {
-                    theme: page.theme
-                    text: page.tr("Open location")
-                    onClicked: page.engine.call("open-location", page.folder.path_bytes_hex ? {path_bytes_hex: page.folder.path_bytes_hex}
-                        : {path: page.folder.path}, (_, failure) => { if (failure) page.error = failure })
-                }
-            }
-            Caption {
-                theme: page.theme
-                visible: page.error !== null || (page.scan?.state === "partial" || page.scan?.state === "cancelled")
-                color: page.theme.warning
-                Layout.fillWidth: true
-                wrapMode: Text.WrapAnywhere
-                text: page.error?.detail || (page.scan?.state === "cancelled" ? page.tr("Scan cancelled")
-                    : page.tr("Partial result"))
-            }
-            Caption { theme: page.theme; font.bold: true; text: page.tr("Top consumers"); visible: page.scan !== null }
-            RowLayout {
-                visible: page.scan !== null
-                Layout.fillWidth: true
-                TextField {
-                    Layout.fillWidth: true
-                    color: page.theme.text
-                    placeholderTextColor: page.theme.muted
-                    font.family: page.theme.font
-                    background: Rectangle { color: page.theme.raised; border.color: parent.activeFocus ? page.theme.accent : page.theme.border }
-                    placeholderText: page.tr("Filter by name")
-                    text: page.search
-                    onTextEdited: { page.search = text; filters.restart() }
-                }
-                ComboBox {
-                    font.family: page.theme.font
-                    palette.text: page.theme.text
-                    palette.buttonText: page.theme.text
-                    palette.base: page.theme.raised
-                    palette.button: page.theme.raised
-                    palette.highlight: page.theme.selected
-                    palette.highlightedText: page.theme.text
-                    model: [page.tr("Size"), page.tr("Name"), page.tr("Date")]
-                    onActivated: index => { page.order = ["size", "name", "date"][index]; page.fetchPage(false) }
-                }
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                visible: page.scan !== null
-                TextField {
-                    Layout.fillWidth: true
-                    color: page.theme.text
-                    placeholderTextColor: page.theme.muted
-                    font.family: page.theme.font
-                    background: Rectangle { color: page.theme.raised; border.color: parent.activeFocus ? page.theme.accent : page.theme.border }
-                    placeholderText: page.tr("Older than … days")
-                    text: page.age
-                    validator: IntValidator { bottom: 0 }
-                    inputMethodHints: Qt.ImhDigitsOnly
-                    onTextEdited: { page.age = text; filters.restart() }
-                }
-                TextField {
-                    Layout.fillWidth: true
-                    color: page.theme.text
-                    placeholderTextColor: page.theme.muted
-                    font.family: page.theme.font
-                    background: Rectangle { color: page.theme.raised; border.color: parent.activeFocus ? page.theme.accent : page.theme.border }
-                    placeholderText: page.tr("Min. size MB")
-                    text: page.minimumSize
-                    validator: IntValidator { bottom: 0 }
-                    inputMethodHints: Qt.ImhDigitsOnly
-                    onTextEdited: { page.minimumSize = text; filters.restart() }
-                }
-                TextField {
-                    Layout.fillWidth: true
-                    color: page.theme.text
-                    placeholderTextColor: page.theme.muted
-                    font.family: page.theme.font
-                    background: Rectangle { color: page.theme.raised; border.color: parent.activeFocus ? page.theme.accent : page.theme.border }
-                    placeholderText: page.tr("Extension")
-                    text: page.fileType
-                    onTextEdited: { page.fileType = text; filters.restart() }
-                }
-            }
-            Caption {
-                theme: page.theme
-                muted: true
-                visible: page.scan !== null && page.entries.length === 0
-                text: page.tr("No files match the filters")
-            }
-            Repeater {
-                model: page.entries
-                delegate: RowLayout {
-                    id: consumer
-                    required property var modelData
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 40
-                    Glyph { color: page.theme.secondary; path: "M6 3h8l4 4v14H6z M14 3v5h4" }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Caption {
-                            theme: page.theme
-                            text: String(consumer.modelData.relative_path || consumer.modelData.name || consumer.modelData.path || "")
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                        Caption {
-                            theme: page.theme
-                            text: page.consumerType(consumer.modelData) + " · " + Format.at(consumer.modelData.modified_unix, page.language)
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                            muted: true
-                            font.pixelSize: 11
-                        }
-                    }
-                    Caption { theme: page.theme; muted: true; text: page.size(consumer.modelData.logical_bytes || consumer.modelData.size_bytes) }
-                    CleanButton {
-                        theme: page.theme
-                        text: ""
-                        iconPath: "M13 4h7v7m0-7L9 15m-4 4h14v-5M5 19V5h5"
-                        Accessible.name: page.tr("Open location")
-                        onClicked: {
-                            const item = consumer.modelData
-                            page.engine.call("open-location", item.path_bytes_hex ? {path_bytes_hex: item.path_bytes_hex} : {path: item.path},
-                                (_, failure) => { if (failure) page.error = failure })
-                        }
-                    }
-                }
-            }
-            CleanButton { theme: page.theme; visible: Boolean(page.scan?.next_cursor); text: page.tr("Show more"); onClicked: page.fetchPage(true) }
         }
     }
 }

@@ -15,6 +15,7 @@ use std::process::ExitCode;
 mod api;
 mod cleaning;
 mod cli;
+mod explore;
 mod groups;
 mod i18n;
 mod inventory;

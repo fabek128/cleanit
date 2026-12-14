@@ -20,6 +20,49 @@ ROOT = Path(__file__).resolve().parents[1]
 PDF = ROOT / "docs/Cleanit — UI para Omarchy.pdf"
 
 FIXTURE = r'''
+    // Fills the folder explorer with a fixed listing of ~/Downloads.
+    function fixtureExplorer() {
+        function find(item, name) {
+            if (item.objectName === name) return item
+            for (const child of item.children || []) { const found = find(child, name); if (found) return found }
+            return null
+        }
+        const explorer = find(windowFrame, "folder-explorer")
+        const base = "/home/user/Downloads"
+        const hex = text => Array.from(text).map(c => c.charCodeAt(0).toString(16).padStart(2, "0")).join("")
+        const folder = (name, bytes, files, dirs, kind, children) => ({ type: "folder", name, path: base + "/" + name,
+            path_bytes_hex: hex(base + "/" + name), allocated_bytes: String(bytes), logical_bytes: String(bytes), files,
+            directories: dirs, kind, newest_unix: 1797149120, modified_unix: 1797149120,
+            children: (children || []).map(([child, size, childKind]) => ({ name: child, allocated_bytes: String(size), kind: childKind,
+                path_bytes_hex: hex(base + "/" + name + "/" + child) })) })
+        const file = (name, bytes, kind, age) => ({ type: "file", name, path: base + "/" + name, path_bytes_hex: hex(base + "/" + name),
+            allocated_bytes: String(bytes), logical_bytes: String(bytes), kind, modified_unix: 1797149120 - 1440200 * age })
+        const entries = [
+            folder("Fotos viaje", 6200000000, 2140, 12, "images", [["2025", 3900000000, "images"], ["2024", 1700000000, "images"], ["Videos", 520000000, "video"]]),
+            folder("Proyectos", 4100000000, 18340, 1520, "code", [["app-movil", 2300000000, "code"], ["sitio-web", 900000000, "code"], ["datos", 620000000, "documents"]]),
+            file("archlinux-2026.11.01-x86_64.iso", 1400000000, "archives", 1),
+            file("grabacion-pantalla-marzo.mp4", 1100000000, "video", 2),
+            file("respaldo-fotos-2024.tar.zst", 980000000, "archives", 3),
+            folder("Música", 860000000, 412, 31, "audio", [["Discos", 610000000, "audio"]]),
+            file("Proyecto final (render).mkv", 742000000, "video", 4),
+            folder("Facturas", 415000000, 380, 24, "documents", []),
+            file("steam-installer.tar.gz", 128000000, "archives", 5),
+            file("manual-impresora.pdf", 112000000, "documents", 6)]
+        const total = 17900000000
+        explorer.scanning = false
+        explorer.error = null
+        explorer.indexId = "fixture"
+        explorer.listing = { index_id: "fixture", root: base, path: base, name: "Downloads", path_bytes_hex: hex(base),
+            root_bytes_hex: hex(base), parent_bytes_hex: null, scanned_at: 1797149120, state: "complete", partial_reasons: [],
+            breadcrumbs: [{ name: "Downloads", path_bytes_hex: hex(base) }], unreadable: false, total_entries: entries.length,
+            next_cursor: null, entries,
+            summary: { allocated_bytes: String(total), logical_bytes: "18400000000", files: 21284, directories: 1637,
+                newest_unix: 1797149120, unreadable: false, share_of_root: 1,
+                kinds: { images: "5900000000", video: "2800000000", audio: "860000000", documents: "720000000",
+                         archives: "2600000000", code: "4100000000", other: "920000000" } },
+            largest: entries.filter(entry => entry.type === "file").map(entry => Object.assign({ relative_path: entry.name }, entry)) }
+    }
+
     function grabDialog(name) {
         const target = Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/" + name
         windowFrame.grabToImage(result => result.saveToFile(target + ".png"))
@@ -98,20 +141,12 @@ FIXTURE = r'''
                 windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/scheduling-" + Quickshell.env("CLEANIT_APPEARANCE") + ".png"))
             } else if (phase === 6 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
                 root.currentWork = ""
-                storagePage.folder = {id:"downloads", path:"/home/user/Downloads", available:true}; storagePage.showDetail = true
-                storagePage.scan = {manifest_id:"fixture",state:"complete",scanned_at:1797149120,
-                    totals:{files:1284,directories:37,logical_bytes:"18400000000",allocated_bytes:"17900000000"},
-                    entries:[["archlinux-2026.11.01-x86_64.iso",1400000000],["grabacion-pantalla-marzo.mp4",1100000000],
-                        ["respaldo-fotos-2024.tar.zst",980000000],["Proyecto final (render).mkv",742000000],
-                        ["datasets/ventas-2025.csv",415000000],["steam-installer.tar.gz",128000000],
-                        ["manual-impresora.pdf",112000000],["node-v22.x-linux-x64.tar.xz",104000000]]
-                        .map(([name,bytes],index)=>({id:String(index),path:"/home/user/Downloads/"+name,
-                            relative_path:name,logical_bytes:String(bytes),modified_unix:1797149120-1440200*(index+1)})),next_cursor:null}
+                storagePage.exploring = {path:"/home/user/Downloads", path_bytes_hex:"2f686f6d652f757365722f446f776e6c6f616473"}
                 root.section = 0
             } else if (phase === 7 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
-                windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/folder-dark.png"))
+                fixtureExplorer()
             } else if (phase === 8 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
-                // The narrow fixture runs in a separate 480×860 window below.
+                windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/folder-dark.png"))
             } else if (phase === 9 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
                 // Keep frames separate before changing the view.
             } else if (phase === 10 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
@@ -214,21 +249,59 @@ def main():
             if "ReferenceError" in (result.stdout + result.stderr) or "TypeError" in (result.stdout + result.stderr):
                 raise RuntimeError(result.stdout + result.stderr)
         narrow_fixture = r'''
+
+    // Fills the folder explorer with a fixed listing of ~/Downloads.
+    function fixtureExplorer() {
+        function find(item, name) {
+            if (item.objectName === name) return item
+            for (const child of item.children || []) { const found = find(child, name); if (found) return found }
+            return null
+        }
+        const explorer = find(windowFrame, "folder-explorer")
+        const base = "/home/user/Downloads"
+        const hex = text => Array.from(text).map(c => c.charCodeAt(0).toString(16).padStart(2, "0")).join("")
+        const folder = (name, bytes, files, dirs, kind, children) => ({ type: "folder", name, path: base + "/" + name,
+            path_bytes_hex: hex(base + "/" + name), allocated_bytes: String(bytes), logical_bytes: String(bytes), files,
+            directories: dirs, kind, newest_unix: 1797149120, modified_unix: 1797149120,
+            children: (children || []).map(([child, size, childKind]) => ({ name: child, allocated_bytes: String(size), kind: childKind,
+                path_bytes_hex: hex(base + "/" + name + "/" + child) })) })
+        const file = (name, bytes, kind, age) => ({ type: "file", name, path: base + "/" + name, path_bytes_hex: hex(base + "/" + name),
+            allocated_bytes: String(bytes), logical_bytes: String(bytes), kind, modified_unix: 1797149120 - 1440200 * age })
+        const entries = [
+            folder("Fotos viaje", 6200000000, 2140, 12, "images", [["2025", 3900000000, "images"], ["2024", 1700000000, "images"], ["Videos", 520000000, "video"]]),
+            folder("Proyectos", 4100000000, 18340, 1520, "code", [["app-movil", 2300000000, "code"], ["sitio-web", 900000000, "code"], ["datos", 620000000, "documents"]]),
+            file("archlinux-2026.11.01-x86_64.iso", 1400000000, "archives", 1),
+            file("grabacion-pantalla-marzo.mp4", 1100000000, "video", 2),
+            file("respaldo-fotos-2024.tar.zst", 980000000, "archives", 3),
+            folder("Música", 860000000, 412, 31, "audio", [["Discos", 610000000, "audio"]]),
+            file("Proyecto final (render).mkv", 742000000, "video", 4),
+            folder("Facturas", 415000000, 380, 24, "documents", []),
+            file("steam-installer.tar.gz", 128000000, "archives", 5),
+            file("manual-impresora.pdf", 112000000, "documents", 6)]
+        const total = 17900000000
+        explorer.scanning = false
+        explorer.error = null
+        explorer.indexId = "fixture"
+        explorer.listing = { index_id: "fixture", root: base, path: base, name: "Downloads", path_bytes_hex: hex(base),
+            root_bytes_hex: hex(base), parent_bytes_hex: null, scanned_at: 1797149120, state: "complete", partial_reasons: [],
+            breadcrumbs: [{ name: "Downloads", path_bytes_hex: hex(base) }], unreadable: false, total_entries: entries.length,
+            next_cursor: null, entries,
+            summary: { allocated_bytes: String(total), logical_bytes: "18400000000", files: 21284, directories: 1637,
+                newest_unix: 1797149120, unreadable: false, share_of_root: 1,
+                kinds: { images: "5900000000", video: "2800000000", audio: "860000000", documents: "720000000",
+                         archives: "2600000000", code: "4100000000", other: "920000000" } },
+            largest: entries.filter(entry => entry.type === "file").map(entry => Object.assign({ relative_path: entry.name }, entry)) }
+    }
+
     Timer {
         interval: 800; running: true; repeat: true; property int phase: 0
         onTriggered: {
             if (phase === 0) {
                 root.section = 0; storagePage.error = null
-                storagePage.folder = {id:"downloads",path:"/home/user/Downloads",available:true}; storagePage.showDetail = true
-                storagePage.scan = {manifest_id:"fixture",state:"complete",scanned_at:1797149120,
-                    totals:{files:1284,directories:37,logical_bytes:"18400000000",allocated_bytes:"17900000000"},
-                    entries:[["archlinux-2026.11.01-x86_64.iso",1400000000],["grabacion-pantalla-marzo.mp4",1100000000],
-                        ["respaldo-fotos-2024.tar.zst",980000000],["Proyecto final (render).mkv",742000000],
-                        ["datasets/ventas-2025.csv",415000000],["steam-installer.tar.gz",128000000],
-                        ["manual-impresora.pdf",112000000],["node-v22.x-linux-x64.tar.xz",104000000]]
-                        .map(([name,bytes],index)=>({id:String(index),path:"/home/user/Downloads/"+name,
-                            relative_path:name,logical_bytes:String(bytes),modified_unix:1797149120-1440200*(index+1)})),next_cursor:null}
+                storagePage.exploring = {path:"/home/user/Downloads", path_bytes_hex:"2f686f6d652f757365722f446f776e6c6f616473"}
             } else if (phase === 1) {
+                fixtureExplorer()
+            } else if (phase === 2) {
                 windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/folder-narrow.png"))
             } else Qt.quit()
             phase++

@@ -14,6 +14,8 @@ FIXTURE = r"""
         running: true
         repeat: true
         property int phase: 0
+        property int step: 0
+        property var explorer: null
         function findControl(item, name) {
             if (item.objectName === name)
                 return item
@@ -30,6 +32,53 @@ FIXTURE = r"""
             case 0:
                 if (!storagePage.devices.length)
                     return
+                if (step === 1) {
+                    // The folder summary appears in the sidebar, not in a new page.
+                    const panel = findControl(storagePage, "folder-panel")
+                    if (!panel?.listing || panel.scanning)
+                        return
+                    if (storagePage.exploring !== null)
+                        throw new Error("exploring a folder should not leave the overview")
+                    if (panel.listing.path !== Quickshell.env("HOME") || panel.listing.summary.files !== 3)
+                        throw new Error("home summary failed " + JSON.stringify(panel.listing))
+                    const videos = panel.entries.find(entry => entry.name === "Videos")
+                    if (!videos || videos.type !== "folder" || videos.files !== 1)
+                        throw new Error("panel folder sizes failed " + JSON.stringify(panel.entries))
+                    findControl(panel, "explorer-detail").click()
+                    if (storagePage.exploring?.path !== Quickshell.env("HOME"))
+                        throw new Error("view detail did not open the explorer")
+                    step = 2
+                    return
+                }
+                if (step === 2) {
+                    explorer = findControl(storagePage, "folder-explorer")
+                    if (!explorer?.listing || explorer.scanning)
+                        return
+                    explorer.enter(explorer.entries.find(entry => entry.name === "Videos"))
+                    step = 3
+                    return
+                }
+                if (step === 3) {
+                    if (explorer.listing.name !== "Videos")
+                        return
+                    if (explorer.entries[0]?.name !== "video.mp4" || explorer.listing.breadcrumbs.length !== 2)
+                        throw new Error("explorer navigation failed " + JSON.stringify(explorer.listing))
+                    findControl(explorer, "explorer-up").click()
+                    step = 4
+                    return
+                }
+                if (step === 4) {
+                    if (explorer.listing.name === "Videos")
+                        return
+                    if (!explorer.atIndexRoot)
+                        throw new Error("explorer up failed")
+                    findControl(explorer, "explorer-back").click()
+                    if (storagePage.exploring !== null || storagePage.preview === null)
+                        throw new Error("explorer back should return to the folder summary")
+                    console.log("SMOKE explorer")
+                    root.section = 1
+                    break
+                }
                 console.log("SMOKE inventory " + storagePage.devices.length)
                 if (storagePage.overviewMode !== "chart")
                     throw new Error("storage should open in the chart view")
@@ -43,8 +92,9 @@ FIXTURE = r"""
                     throw new Error("detailed view switch failed")
                 findControl(storagePage, "storage-view-chart").click()
                 console.log("SMOKE storage charts")
-                root.section = 1
-                break
+                findControl(storagePage, "storage-explore-home").click()
+                step = 1
+                return
             case 1:
                 if (!cleaning?.visible)
                     return
@@ -161,14 +211,14 @@ def main():
             raise AssertionError(failure.stdout or failure.stderr) from failure
         output = result.stdout + result.stderr
         assert result.returncode == 0, output
-        for marker in ("inventory", "storage charts", "cleaning", "scheduling", "English"):
+        for marker in ("inventory", "storage charts", "explorer", "cleaning", "scheduling", "English"):
             assert f"SMOKE {marker}" in output, output
         for failure in ("TypeError", "Unable to assign", "ReferenceError"):
             assert failure not in output, output
         for sample in samples:
             assert not sample.exists(), output
             assert (path / "data/Trash/files" / sample.name).is_file(), output
-        print("Quickshell verified inventory, grouped cleanup, scheduling and language switching.")
+        print("Quickshell verified inventory, folder exploration, grouped cleanup, scheduling and language switching.")
 
 
 if __name__ == "__main__":

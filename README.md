@@ -8,9 +8,15 @@ Cleanit is a native maintenance application for Omarchy. It uses Rust to inspect
 
 | Section | Features |
 | --- | --- |
-| Storage | Charts of storage use (pie, bars, disks and partitions, treemap) with a detailed list of devices, partitions, and mounts. Capacity information, storage details, and on-demand folder analysis. |
+| Storage | Charts of storage use (pie, bars, disks and partitions, treemap) with a detailed list of devices, partitions, and mounts. A folder explorer analyzes any folder or volume once and then lets you browse it at any depth: a map of the current folder with its largest subfolders nested inside, a summary with size, counts and file types, and the list of folders and files with their sizes. |
 | Cleaning | Review temporary files, recognized caches, personal files, development artifacts, and items in the Trash. |
 | Scheduling | Scheduled scans, folder cleanup rules, simulations, history, and notification preferences. |
+
+### Folder explorer
+
+![Cleanit folder explorer](docs/screenshots/storage-explorer.png)
+
+Pick **Home folder**, any folder button, **Choose folder…**, or **Explore contents** on a mounted volume: the sidebar shows the folder's size, file and folder counts, file types, and what takes up the most space. **View detail** opens the full explorer shown above, and clicking a folder in the sidebar opens it there directly. Cleanit walks the folder once, on its own volume only and without following links, and keeps the result: reopening the folder, or any folder inside an analyzed one, shows it at once. Click a folder in the list or the map to go deeper, and use the breadcrumbs, **↑**, or Backspace to go back up. **Largest files** lists the biggest files anywhere below the current folder. The list can be filtered (Ctrl+F), limited to folders or files, and sorted by size, name, date, or number of items. Sizes are space used on disk. Nothing in the explorer modifies files: use **Open location** or **Copy path** to act on what you find.
 
 More screens are in [docs/screenshots](docs/screenshots/README.md). The visual references, specification, and [five-phase implementation plan](docs/plan-implementacion.md) are in `docs/`.
 
@@ -25,7 +31,7 @@ cargo build --release
 CLEANIT_BIN="$PWD/target/release/cleanit" quickshell -p "$PWD/quickshell/shell.qml"
 ```
 
-If you omit `CLEANIT_BIN`, the window looks for `cleanit` on your `PATH`. To verify that the interface loads without a desktop session, launch Quickshell with `QT_QPA_PLATFORM=offscreen` and `QT_QUICK_BACKEND=software`, and point the XDG directories to a temporary location. In the window, press **1**, **2**, or **3** to switch sections. Press **F5** to refresh Storage.
+If you omit `CLEANIT_BIN`, the window looks for `cleanit` on your `PATH`. To verify that the interface loads without a desktop session, launch Quickshell with `QT_QPA_PLATFORM=offscreen` and `QT_QUICK_BACKEND=software`, and point the XDG directories to a temporary location. In the window, press **1**, **2**, or **3** to switch sections. Press **F5** to refresh Storage, or to analyze the explored folder again. In the explorer, Backspace goes up a level and Esc returns to the folder summary.
 
 While Cleanit is running, a trash-can icon appears in the system tray on desktops that support StatusNotifierItem. Click it to show or hide the window, or right-click it for a menu with **Show or hide Cleanit** and **Quit Cleanit**. Closing the window only hides it: Cleanit keeps running in the background, and the tray menu is the only way to quit. If no tray is available, closing the window quits Cleanit so it never runs without a way to reach it.
 
