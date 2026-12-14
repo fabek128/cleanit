@@ -22,6 +22,9 @@ ShellRoot {
     readonly property alias cleaningScreen: cleaningLoader.item
     readonly property alias schedulingScreen: schedulingLoader.item
     property string currentWork: ""
+    // True while the tray icon is registered. Closing the window then only hides it;
+    // without a tray host, closing quits so Cleanit never runs unreachable.
+    property bool trayReady: false
     property var backgroundWork: null
     readonly property string workLabel: currentWork || (backgroundWork
         ? label("Disk job running") : "")
@@ -59,15 +62,30 @@ ShellRoot {
     Theme { id: appTheme }
     Engine { id: appEngine; language: root.language }
     Process {
-        command: ["/bin/sh", "-c", 'exec "$@"', "cleanit", appEngine.binary, "tray"]
+        command: ["/bin/sh", "-c", 'exec "$@"', "cleanit",
+                  "/usr/bin/env", "CLEANIT_LANG=" + root.language, appEngine.binary, "tray"]
         running: Quickshell.env("QT_QPA_PLATFORM") !== "offscreen"
             && Quickshell.env("QT_QPA_PLATFORM") !== "minimal"
         stdout: SplitParser {
             onRead: line => {
                 if (line === "activate")
                     window.activateFromTray()
+                else if (line === "ready")
+                    root.trayReady = true
+                else if (line === "unavailable")
+                    root.trayReady = false
+                else if (line === "quit")
+                    Qt.quit()
             }
         }
+        onExited: root.trayReady = false
+    }
+    // Launching Cleanit again while it runs in the tray shows the existing window:
+    // quickshell ipc -p <shell.qml> call cleanit open
+    IpcHandler {
+        target: "cleanit"
+        function open(): void { window.showFromBackground() }
+        function quit(): void { Qt.quit() }
     }
     Connections {
         target: root.cleaningScreen
@@ -97,7 +115,18 @@ ShellRoot {
         implicitWidth: 1280
         implicitHeight: 800
         color: appTheme.background
-        onClosed: Qt.quit()
+        onClosed: {
+            if (!root.trayReady)
+                Qt.quit()
+            // The compositor already destroyed the surface; keep `visible` in sync so
+            // showing the window again creates a new one.
+            visible = false
+        }
+
+        function showFromBackground() {
+            visible = true
+            Qt.callLater(() => windowFrame.Window.window?.requestActivate())
+        }
 
         function activateFromTray() {
             if (visible && windowFrame.Window.window?.active) {

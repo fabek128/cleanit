@@ -27,7 +27,14 @@ CLEANIT_BIN="$PWD/target/release/cleanit" quickshell -p "$PWD/quickshell/shell.q
 
 If you omit `CLEANIT_BIN`, the window looks for `cleanit` on your `PATH`. To verify that the interface loads without a desktop session, launch Quickshell with `QT_QPA_PLATFORM=offscreen` and `QT_QUICK_BACKEND=software`, and point the XDG directories to a temporary location. In the window, press **1**, **2**, or **3** to switch sections. Press **F5** to refresh Storage.
 
-While Cleanit is running, a trash-can icon appears in the system tray on desktops that support StatusNotifierItem. Click it to show or hide the window. Closing the window exits Cleanit and removes the icon.
+While Cleanit is running, a trash-can icon appears in the system tray on desktops that support StatusNotifierItem. Click it to show or hide the window, or right-click it for a menu with **Show or hide Cleanit** and **Quit Cleanit**. Closing the window only hides it: Cleanit keeps running in the background, and the tray menu is the only way to quit. If no tray is available, closing the window quits Cleanit so it never runs without a way to reach it.
+
+To reopen a hidden window from a launcher, call the running instance first and start Cleanit only if none is running:
+
+```sh
+quickshell ipc -p "$PWD/quickshell/shell.qml" call cleanit open \
+  || CLEANIT_BIN="$PWD/target/release/cleanit" quickshell --no-duplicate --daemonize -p "$PWD/quickshell/shell.qml"
+```
 
 ## Languages
 
