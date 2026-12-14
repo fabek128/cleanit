@@ -1,5 +1,7 @@
 # Cleanit
 
+![Cleanit storage view with the pie chart](docs/screenshots/storage-charts-pie.png)
+
 > **Pre-alpha.** Cleanit is under development and should not be used in production environments.
 
 Cleanit is a native maintenance application for Omarchy. It uses Rust to inspect and process files and Quickshell/QML for the interface.
@@ -10,7 +12,7 @@ Cleanit is a native maintenance application for Omarchy. It uses Rust to inspect
 | Cleaning | Review temporary files, recognized caches, personal files, development artifacts, and items in the Trash. |
 | Scheduling | Scheduled scans, folder cleanup rules, simulations, history, and notification preferences. |
 
-The visual references, specification, and [five-phase implementation plan](docs/plan-implementacion.md) are in `docs/`.
+More screens are in [docs/screenshots](docs/screenshots/README.md). The visual references, specification, and [five-phase implementation plan](docs/plan-implementacion.md) are in `docs/`.
 
 ## Build and launch
 
