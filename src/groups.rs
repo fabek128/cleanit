@@ -6,6 +6,8 @@
 use crate::{cleaning, rules};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 const MAX_GROUPS: usize = 24;
 
@@ -33,23 +35,32 @@ fn scan(input: &Value) -> Result<Value, String> {
         .get("category")
         .and_then(Value::as_str)
         .ok_or_else(|| err("invalid_category"))?;
-    if !matches!(category, "cache" | "temporary") {
-        return Err(err("invalid_category"));
-    }
-    let locations = rules::dispatch("clean.locations", &json!({"category":category}))
-        .ok_or_else(|| err("locations_unavailable"))??;
-    let items = locations
-        .get("items")
-        .and_then(Value::as_array)
-        .ok_or_else(|| err("locations_unavailable"))?;
-    let mut groups = Vec::with_capacity(items.len().min(24));
+    let items = match category {
+        "personal" => personal_locations(input)?,
+        "cache" | "temporary" => {
+            let locations = rules::dispatch("clean.locations", &json!({"category":category}))
+                .ok_or_else(|| err("locations_unavailable"))??;
+            locations["items"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| err("locations_unavailable"))?
+        }
+        _ => return Err(err("invalid_category")),
+    };
+    cleaning::prune_group_history()?;
+    let limit = if category == "personal" {
+        items.len()
+    } else {
+        MAX_GROUPS
+    };
+    let mut groups = Vec::with_capacity(items.len().min(limit));
     let mut partial = false;
     let mut total_estimate = 0u64;
-    for item in items.iter().take(24) {
+    for item in items.iter().take(limit) {
         let name = item.get("name").and_then(Value::as_str).unwrap_or("");
         let path = item.get("path").and_then(Value::as_str).unwrap_or("");
         let request = json!({"root":path,"category":category,"page_size":input.get("page_size").cloned().unwrap_or(json!(100))});
-        match dispatch_clean("clean.scan", &request) {
+        match cleaning::scan_group(&request) {
             Ok(scan) => {
                 let scan_partial = scan["state"] != "complete";
                 partial |= scan_partial;
@@ -73,12 +84,65 @@ fn scan(input: &Value) -> Result<Value, String> {
             break;
         }
     }
-    if items.len() > 24 {
+    if items.len() > limit {
         partial = true;
     }
     Ok(
         json!({"groups":groups,"totals":{"estimate_bytes":total_estimate.to_string()},"partial":partial}),
     )
+}
+
+fn personal_locations(input: &Value) -> Result<Vec<Value>, String> {
+    let selected = input["roots"]
+        .as_array()
+        .filter(|paths| !paths.is_empty())
+        .ok_or("invalid_groups")?;
+    let mut seen = HashSet::new();
+    let mut locations = Vec::new();
+    for value in selected {
+        let path = value
+            .as_str()
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .ok_or("invalid_parameter")?;
+        let normalized = if crate::inventory::is_external_path(path) {
+            path.to_path_buf()
+        } else {
+            path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+        };
+        if seen.insert(normalized.clone()) {
+            locations.push(normalized);
+        }
+    }
+    let uid = unsafe { libc::geteuid() };
+    let eligible: std::collections::HashMap<_, _> = locations
+        .iter()
+        .filter_map(|path| {
+            if crate::inventory::is_external_path(path) {
+                return None;
+            }
+            let meta = path.metadata().ok()?;
+            (meta.is_dir() && meta.uid() == uid).then_some((path, meta.dev()))
+        })
+        .collect();
+    Ok(locations
+        .iter()
+        .filter(|path| {
+            let Some(device) = eligible.get(*path) else {
+                return true;
+            };
+            !eligible.iter().any(|(parent, parent_device)| {
+                *parent != *path && device == parent_device && path.starts_with(parent)
+            })
+        })
+        .map(|path| {
+            let name = path
+                .file_name()
+                .unwrap_or_else(|| path.as_os_str())
+                .to_string_lossy();
+            json!({"name":name,"path":path.to_string_lossy()})
+        })
+        .collect())
 }
 
 fn selected_ids(group: &Value) -> Result<(String, Vec<Value>, bool, Vec<Value>), String> {
@@ -129,9 +193,6 @@ fn preview(input: &Value) -> Result<Value, String> {
         .get("groups")
         .and_then(Value::as_array)
         .ok_or_else(|| err("invalid_groups"))?;
-    if groups.len() > 128 {
-        return Err(err("too_many_groups"));
-    }
     let mut previews = Vec::with_capacity(groups.len());
     let mut total_items = 0usize;
     let mut total_estimate = 0u64;
@@ -191,9 +252,6 @@ fn apply(input: &Value) -> Result<Value, String> {
         .get("previews")
         .and_then(Value::as_array)
         .ok_or_else(|| err("invalid_previews"))?;
-    if previews.len() > 128 {
-        return Err(err("too_many_groups"));
-    }
     let mut groups = Vec::with_capacity(previews.len());
     let mut trashed = 0usize;
     let mut omitted = 0usize;
@@ -257,9 +315,6 @@ fn apply(input: &Value) -> Result<Value, String> {
 
 fn retry(input: &Value) -> Result<Value, String> {
     let manifests = input["manifests"].as_array().ok_or("invalid_groups")?;
-    if manifests.len() > MAX_GROUPS {
-        return Err(err("too_many_groups"));
-    }
     let mut groups = Vec::new();
     let mut failures = Vec::new();
     for manifest_id in manifests.iter().filter_map(Value::as_str) {

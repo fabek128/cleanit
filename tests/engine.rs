@@ -299,3 +299,56 @@ fn grouped_cleanup_honors_whole_group_selection_and_individual_exclusions() {
     assert!(keep.exists());
     assert!(other_group.exists());
 }
+
+#[test]
+fn personal_cleanup_keeps_all_folder_results_in_a_single_review() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.0.join("files");
+    let mut folders = Vec::new();
+    for index in 0..34 {
+        let folder = root.join(format!("folder-{index}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("sample.txt"), b"sample").unwrap();
+        folders.push(folder);
+    }
+    let nested = folders[0].join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("keep.txt"), b"keep").unwrap();
+
+    let mut roots = folders.clone();
+    roots.extend([folders[0].clone(), nested.clone()]);
+    let scan = sandbox.call(
+        "clean.groups.scan",
+        json!({"category":"personal", "roots":roots}),
+    );
+    let groups = scan["data"]["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), folders.len());
+    assert_eq!(groups[0]["scan"]["totals"]["files"], 2);
+
+    let selection: Vec<_> = [0, 33]
+        .iter()
+        .map(|&index| {
+            let data = &groups[index]["scan"];
+            let entry = data["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["relative_path"] == "sample.txt")
+                .unwrap();
+            json!({"manifest_id": data["manifest_id"], "selected_ids": [entry["id"]]})
+        })
+        .collect();
+    let preview = sandbox.call("clean.groups.preview", json!({"groups": selection}));
+    assert_eq!(preview["data"]["totals"]["items"], 2, "{preview}");
+    let receipt = sandbox.call(
+        "clean.groups.apply",
+        json!({
+            "previews": preview["data"]["previews"], "confirmed": true
+        }),
+    );
+    assert_eq!(receipt["data"]["totals"]["trashed"], 2, "{receipt}");
+    assert!(!folders[0].join("sample.txt").exists());
+    assert!(!folders[33].join("sample.txt").exists());
+    assert!(folders[1].join("sample.txt").is_file());
+    assert!(nested.join("keep.txt").is_file());
+}

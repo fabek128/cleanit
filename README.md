@@ -37,7 +37,7 @@ To add a language, register its code and name in `quickshell/translations.js`, a
 
 ## Maintenance operations
 
-- Scans run on demand. Choose a folder or a recognized location and review the results before confirming which items to move to the Trash.
+- Scans run on demand. Personal Files starts with your configured Documents, Pictures, Videos, and Downloads folders when available. You can add or remove folders before scanning. Overlapping selections are scanned once. Review the results before confirming which items to move to the Trash.
 - The temporary file and cache categories show the locations the engine supports. You can select an entire group or exclude individual items. For development artifacts, choose a `target` or `node_modules` directory in a project with the corresponding project file.
 - Permanently deleting selected items from the user's Trash requires a separate confirmation. When moving files to the Trash, Cleanit looks for a safe destination on the same volume and skips items on volumes without one.
 - Scheduling is disabled by default. Create a task, preview it in a simulation, and activate the revision you reviewed. Automatic rules apply only to temporary files you own in recognized locations such as `/tmp`, `/var/tmp`, and Cleanit's temporary directory at `$XDG_CACHE_HOME/cleanit/tmp`. Timers are stored as Cleanit systemd user units.

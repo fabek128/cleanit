@@ -14,11 +14,15 @@ Item {
     signal busyState(bool active, string label)
     property string category: "personal"
     property string rootPath: ""
+    property var personalFolders: []
+    property bool loadingPersonalFolders: true
+    property bool showPersonalDetails: false
+    readonly property bool compactPersonalDetails: category === "personal" && width < 1000 && showPersonalDetails
     property var locations: []
     property var groups: []
     property var groupSelections: ({})
     property var focusedGroup: null
-    readonly property bool supportsGroups: category === "cache" || category === "temporary"
+    readonly property bool supportsGroups: category === "cache" || category === "temporary" || category === "personal"
     readonly property bool grouped: groups.length > 0
     readonly property int selectedGroupCount: Object.keys(groupSelections).filter(id => {
         const selection = groupSelections[id]
@@ -56,7 +60,7 @@ Item {
     function switchCategory(id) {
         if (busy || category === id) return
         category = id; focusedEntry = null; rootPath = ""; locations = []; scan = null; selected = []; preview = null; receipt = null; error = null; stage = "review"
-        groups = []; groupSelections = ({}); focusedGroup = null
+        groups = []; groupSelections = ({}); focusedGroup = null; showPersonalDetails = false
         if (id === "cache" || id === "temporary") engine.call("clean.locations", {category:id}, (data, failure) => { if (failure) error = failure; else locations = data.items || [] })
         if (id === "trash") loadTrash()
     }
@@ -71,14 +75,39 @@ Item {
             groupProgress = groupProgress.concat(data.group)
     }
 
+    function setPersonalFolders(folders) {
+        personalFolders = folders
+        groups = []; groupSelections = ({}); focusedGroup = null; showPersonalDetails = false
+        scan = null; selected = []; receipt = null; preview = null; error = null; stage = "review"
+    }
+
+    function addPersonalFolder(path) {
+        if (!personalFolders.includes(path))
+            setPersonalFolders(personalFolders.concat(path))
+    }
+
+    Component.onCompleted: {
+        engine.call("folders", {}, (data, failure) => {
+            loadingPersonalFolders = false
+            if (failure)
+                return
+            const defaults = ["documents", "pictures", "videos", "downloads"]
+                .map(id => data.items.find(folder => folder.id === id))
+                .filter(folder => folder?.available && folder.type === "directory")
+                .map(folder => folder.path)
+            personalFolders = Array.from(new Set(defaults))
+        })
+    }
+
     function analyzeGroups() {
-        if (busy || !supportsGroups)
+        if (busy || !supportsGroups || (category === "personal" && !personalFolders.length))
             return
+        showPersonalDetails = false
         busy = true; cancelling = false; progress = ({}); groups = []; focusedGroup = null
         groupProgress = []; started = Date.now()
         groupSelections = ({}); scan = null; error = null; preview = null; receipt = null; stage = "review"
         busyState(true, tr("Analyzing files"))
-        engine.call("clean.groups.scan", {category}, (data, failure) => {
+        engine.call("clean.groups.scan", category === "personal" ? {category, roots: personalFolders} : {category}, (data, failure) => {
             busy = false; cancelling = false; busyState(false, "")
             if (failure) {
                 error = failure
@@ -171,7 +200,11 @@ Item {
         engine.call("clean.page", { manifest_id: previous.manifest_id, cursor: previous.next_cursor, page_size: 100 }, (data, failure) => {
             busy = false; busyState(false, "")
             if (failure) error = failure
-            else if (scan === previous) scan = Object.assign({}, previous, { entries: previous.entries.concat(data.entries || []), next_cursor: data.next_cursor })
+            else if (scan === previous) {
+                scan = Object.assign({}, previous, { entries: previous.entries.concat(data.entries || []), next_cursor: data.next_cursor })
+                if (focusedGroup)
+                    focusedGroup.scan = scan
+            }
         })
     }
     function toggle(id) {
@@ -238,7 +271,14 @@ Item {
     FolderDialog {
         id: folderDialog
         title: page.tr("Choose a folder to analyze")
-        onAccepted: { page.rootPath = decodeURIComponent(String(selectedFolder).replace(/^file:\/\//, "")); page.scan = null; page.selected = []; page.receipt = null; page.stage = "review" }
+        onAccepted: {
+            const path = decodeURIComponent(String(selectedFolder).replace(/^file:\/\//, ""))
+            if (page.category === "personal")
+                page.addPersonalFolder(path)
+            else {
+                page.rootPath = path; page.scan = null; page.selected = []; page.receipt = null; page.stage = "review"
+            }
+        }
     }
     Dialog {
         id: emptyConfirm; parent: Overlay.overlay; anchors.centerIn: parent; modal: true; width: Math.min(560, parent ? parent.width - 32 : 560)
@@ -392,6 +432,7 @@ Item {
         }
         ScrollView {
             id: content
+            visible: !page.compactPersonalDetails
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true; contentWidth: availableWidth
             ColumnLayout {
                 width: content.availableWidth; spacing: 14
@@ -410,13 +451,36 @@ Item {
                         Caption { id: errorText; theme: page.theme; anchors.fill: parent; anchors.margins: 10; wrapMode: Text.Wrap; text: page.tr("The operation could not be completed: ") + (page.error?.detail || page.error?.code || "") }
                     }
                     ColumnLayout {
-                        visible: page.category !== "trash" && page.stage !== "summary" && !page.grouped; Layout.fillWidth: true; spacing: 12
-                        Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.category === "development" ? page.tr("Choose a target or node_modules artifact folder inside a project.") : page.category === "personal" ? page.tr("Choose a folder, analyze its files, and manually select the ones you want to move to Trash.") : page.tr("Choose a recognized location to analyze its files.") }
+                        visible: page.category === "personal" && page.stage !== "summary"
+                        Layout.fillWidth: true
+                        spacing: 8
                         RowLayout {
                             Layout.fillWidth: true
-                            Caption { theme: page.theme; Layout.fillWidth: true; elide: Text.ElideMiddle; text: page.rootPath || page.tr("No folder selected"); muted: !page.rootPath }
-                            CleanButton { theme: page.theme; visible: page.category === "personal" || page.category === "development"; enabled: !page.busy; text: page.tr("Choose folder…"); onClicked: folderDialog.open() }
-                            CleanButton { theme: page.theme; primary: true; enabled: !page.busy && (page.supportsGroups ? page.locations.length > 0 : !!page.rootPath); text: page.tr("Analyze"); onClicked: page.supportsGroups ? page.analyzeGroups() : page.analyze() }
+                            Caption { theme: page.theme; Layout.fillWidth: true; text: page.tr("Folders") }
+                            CleanButton { theme: page.theme; enabled: !page.busy && !page.loadingPersonalFolders; text: page.tr("Add folder…"); onClicked: folderDialog.open() }
+                        }
+                        Repeater {
+                            model: page.personalFolders
+                            delegate: RowLayout {
+                                required property string modelData
+                                Layout.fillWidth: true
+                                Caption { theme: page.theme; text: parent.modelData; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                                CleanButton {
+                                    theme: page.theme; text: page.tr("Remove"); enabled: !page.busy
+                                    onClicked: page.setPersonalFolders(page.personalFolders.filter(path => path !== parent.modelData))
+                                }
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        visible: page.category !== "trash" && page.stage !== "summary" && !page.grouped; Layout.fillWidth: true; spacing: 12
+                        Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.category === "development" ? page.tr("Choose a target or node_modules artifact folder inside a project.") : page.category === "personal" ? page.tr("Add the folders to scan, then select the files you want to move to Trash.") : page.tr("Choose a recognized location to analyze its files.") }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Caption { theme: page.theme; visible: page.category !== "personal"; Layout.fillWidth: true; elide: Text.ElideMiddle; text: page.rootPath || page.tr("No folder selected"); muted: !page.rootPath }
+                            CleanButton { theme: page.theme; visible: page.category === "development"; enabled: !page.busy; text: page.tr("Choose folder…"); onClicked: folderDialog.open() }
+                            CleanButton { theme: page.theme; primary: true; enabled: !page.busy && (page.category === "personal" ? page.personalFolders.length > 0
+                                : page.supportsGroups ? page.locations.length > 0 : !!page.rootPath); text: page.tr("Analyze"); onClicked: page.supportsGroups ? page.analyzeGroups() : page.analyze() }
                         }
                         Repeater {
                             model: page.locations
@@ -565,8 +629,8 @@ Item {
                             RowLayout {
                                 Layout.fillWidth: true
                                 Caption { theme: page.theme; muted: true; text: page.tr("Sel."); Layout.preferredWidth: 40 }
-                                Caption { theme: page.theme; muted: true; text: page.tr("Application"); Layout.fillWidth: true }
-                                Caption { theme: page.theme; muted: true; text: page.tr("Rule"); Layout.preferredWidth: 138; visible: page.width >= 1140 }
+                                Caption { theme: page.theme; muted: true; text: page.category === "personal" ? page.tr("Folder") : page.tr("Application"); Layout.fillWidth: true }
+                                Caption { theme: page.theme; muted: true; text: page.tr("Rule"); Layout.preferredWidth: 138; visible: page.width >= 1140 && page.category !== "personal" }
                                 Caption { theme: page.theme; muted: true; text: page.tr("Items"); Layout.preferredWidth: 78 }
                                 Caption { theme: page.theme; muted: true; text: page.tr("Estimate"); Layout.preferredWidth: 78 }
                             }
@@ -601,15 +665,19 @@ Item {
                                             id: appGroup
                                             Layout.fillWidth: true; Layout.fillHeight: true
                                             enabled: !!groupRow.modelData.scan
-                                            onClicked: page.focusGroup(groupRow.modelData)
+                                            onClicked: {
+                                                page.focusGroup(groupRow.modelData)
+                                                if (page.category === "personal")
+                                                    page.showPersonalDetails = true
+                                            }
                                             Accessible.name: groupRow.modelData.name
                                             contentItem: ColumnLayout {
                                                 spacing: 2
                                                 Caption { theme: page.theme; text: groupRow.modelData.name; Layout.fillWidth: true; elide: Text.ElideRight }
-                                                Caption { theme: page.theme; text: groupRow.modelData.path; Layout.fillWidth: true; elide: Text.ElideMiddle; muted: true; font.pixelSize: 11 }
+                                                Caption { theme: page.theme; text: groupRow.modelData.error ? Translations.error(page.language, groupRow.modelData.error) : groupRow.modelData.path; Layout.fillWidth: true; elide: Text.ElideMiddle; muted: true; font.pixelSize: 11 }
                                             }
                                         }
-                                        Caption { theme: page.theme; text: page.tr(groupRow.modelData.rule?.label || (page.category === "cache" ? "Regenerable cache" : "Age rule")); Layout.preferredWidth: 138; visible: page.width >= 1140; elide: Text.ElideRight; muted: true; font.pixelSize: 11 }
+                                        Caption { theme: page.theme; text: page.tr(groupRow.modelData.rule?.label || (page.category === "cache" ? "Regenerable cache" : "Age rule")); Layout.preferredWidth: 138; visible: page.width >= 1140 && page.category !== "personal"; elide: Text.ElideRight; muted: true; font.pixelSize: 11 }
                                         Caption { theme: page.theme; text: String(groupRow.modelData.scan?.totals?.files ?? "—"); Layout.preferredWidth: 78 }
                                         Caption { theme: page.theme; text: page.size(groupRow.modelData.estimate_bytes); Layout.preferredWidth: 78 }
                                     }
@@ -671,11 +739,12 @@ Item {
             }
         }
         Rectangle {
-            visible: page.width >= 1000 && page.scan !== null && page.category !== "trash" && page.stage !== "summary"
-            Layout.preferredWidth: 330; Layout.fillHeight: true; color: page.theme.surface
+            visible: (page.width >= 1000 || page.compactPersonalDetails) && page.scan !== null && page.category !== "trash" && page.stage !== "summary"
+            Layout.preferredWidth: 330; Layout.fillWidth: page.compactPersonalDetails; Layout.fillHeight: true; color: page.theme.surface
             Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: page.theme.border }
             ColumnLayout {
                 anchors.fill: parent; anchors.margins: 18; spacing: 10
+                CleanButton { theme: page.theme; visible: page.compactPersonalDetails; text: page.tr("Back to folders"); onClicked: page.showPersonalDetails = false }
                 Caption { theme: page.theme; text: page.grouped ? page.tr("GROUP PREVIEW") : page.tr("FILE PREVIEW"); muted: true; font.bold: true; font.pixelSize: 11 }
                 Caption { theme: page.theme; Layout.fillWidth: true; font.bold: true; font.pixelSize: 16; wrapMode: Text.Wrap; text: page.focusedGroup?.name || page.focusedEntry?.relative_path || page.tr("Review your selection") }
                 Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.focusedGroup?.path || page.focusedEntry?.path || page.tr("Select a file to see its details.") }

@@ -57,6 +57,10 @@ function translate(language, key, value) {
 // English source strings are keys for the screen catalogs.
 const screens = {
     "es": {
+        "Add folder…": "Agregar carpeta…",
+        "Remove": "Quitar",
+        "Back to folders": "Volver a las carpetas",
+        "Add the folders to scan, then select the files you want to move to Trash.": "Agregá las carpetas que querés analizar y elegí qué archivos enviar a la Papelera.",
         "Partial result": "Resultado parcial",
         "Cancelled": "Cancelado",
         "Never run": "Nunca se ejecutó",

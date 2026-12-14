@@ -257,6 +257,19 @@ fn write_scan_manifest(
 }
 
 fn scan(input: &Value) -> Result<Value, String> {
+    scan_with_retention(input, true)
+}
+
+pub(crate) fn prune_group_history() -> Result<(), String> {
+    prune_manifests(&state_dir()?);
+    Ok(())
+}
+
+pub(crate) fn scan_group(input: &Value) -> Result<Value, String> {
+    scan_with_retention(input, false)
+}
+
+fn scan_with_retention(input: &Value, prune_history: bool) -> Result<Value, String> {
     let category = input
         .get("category")
         .and_then(Value::as_str)
@@ -422,7 +435,9 @@ fn scan(input: &Value) -> Result<Value, String> {
         .collect();
     if !summary_only {
         let dir = state_dir()?;
-        prune_manifests(&dir);
+        if prune_history {
+            prune_manifests(&dir);
+        }
         write_scan_manifest(&id, created, &root, category, &entries)?;
     }
     let complete = partial.is_empty();
@@ -765,7 +780,10 @@ fn page(input: &Value) -> Result<Value, String> {
 }
 pub(crate) fn group_entry_ids(id: &str) -> Result<Vec<Value>, String> {
     let manifest = load_manifest(id)?;
-    if !matches!(manifest["category"].as_str(), Some("cache" | "temporary")) {
+    if !matches!(
+        manifest["category"].as_str(),
+        Some("cache" | "temporary" | "personal")
+    ) {
         return Err(error("category_not_cleanable"));
     }
     Ok(manifest["entries"]
@@ -778,7 +796,10 @@ pub(crate) fn group_entry_ids(id: &str) -> Result<Vec<Value>, String> {
 
 pub(crate) fn group_selection(id: &str, revision: u64) -> Result<Vec<Value>, String> {
     let manifest = load_manifest(id)?;
-    if !matches!(manifest["category"].as_str(), Some("cache" | "temporary")) {
+    if !matches!(
+        manifest["category"].as_str(),
+        Some("cache" | "temporary" | "personal")
+    ) {
         return Err(error("category_not_cleanable"));
     }
     if manifest["revision"].as_u64() != Some(revision) {

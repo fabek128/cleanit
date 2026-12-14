@@ -26,32 +26,36 @@ FIXTURE = r"""
             case 1:
                 if (!cleaning?.visible)
                     return
-                cleaning.switchCategory("cache")
+                if (cleaning.loadingPersonalFolders)
+                    return
+                const home = Quickshell.env("HOME")
+                const expected = ["Documentos", "Imagenes", "Videos", "Descargas"].map(dir => home + "/" + dir)
+                if (JSON.stringify(cleaning.personalFolders) !== JSON.stringify(expected))
+                    throw new Error("unexpected default folders " + JSON.stringify(cleaning.personalFolders))
                 break
             case 2:
-                if (!cleaning.locations?.length)
-                    return
                 cleaning.analyzeGroups()
                 break
             case 3:
                 if (cleaning.busy)
                     return
-                if (cleaning.groups.length !== 1)
+                if (cleaning.groups.length !== 4 || cleaning.selectedGroupCount !== 0)
                     throw new Error("grouped scan fixture failed " + JSON.stringify(cleaning.error))
-                cleaning.setGroup(cleaning.groups[0], true)
+                for (const group of cleaning.groups)
+                    cleaning.setGroup(group, true)
                 cleaning.prepareGroups()
                 break
             case 4:
                 if (cleaning.busy)
                     return
-                if (cleaning.preview?.items !== 1 || !cleaning.preview?.previews?.length)
+                if (cleaning.preview?.items !== 4 || cleaning.preview?.previews?.length !== 4)
                     throw new Error("grouped preview fixture failed " + JSON.stringify(cleaning.error))
                 cleaning.apply()
                 break
             case 5:
                 if (cleaning.busy)
                     return
-                if (cleaning.receipt?.trashed !== 1)
+                if (cleaning.receipt?.trashed !== 4)
                     throw new Error("grouped cleanup fixture failed " + JSON.stringify(cleaning.error))
                 console.log("SMOKE cleaning")
                 root.section = 2
@@ -84,10 +88,20 @@ def main():
         path = Path(temporary)
         for name in ("runtime", "config", "data", "cache", "state", "home"):
             (path / name).mkdir(mode=0o700)
-        group = path / "cache/fontconfig"
-        group.mkdir()
-        sample = group / "isolated.cache"
-        sample.write_text("Temporary generated fixture.", encoding="utf-8")
+        samples = []
+        (path / "config/user-dirs.dirs").write_text(
+            'XDG_DOCUMENTS_DIR="$HOME/Documentos"\n'
+            'XDG_PICTURES_DIR="$HOME/Imagenes"\n'
+            'XDG_VIDEOS_DIR="$HOME/Videos"\n'
+            'XDG_DOWNLOAD_DIR="$HOME/Descargas"\n', encoding="utf-8"
+        )
+        for folder, filename in (("Documentos", "document.txt"), ("Imagenes", "picture.png"),
+                                 ("Videos", "video.mp4"), ("Descargas", "download.txt")):
+            directory = path / "home" / folder
+            directory.mkdir()
+            sample = directory / filename
+            sample.write_text("Temporary generated fixture.", encoding="utf-8")
+            samples.append(sample)
         ui = path / "ui"
         shutil.copytree(ROOT / "quickshell", ui)
         env = os.environ.copy()
@@ -120,8 +134,9 @@ def main():
             assert f"SMOKE {marker}" in output, output
         for failure in ("TypeError", "Unable to assign", "ReferenceError"):
             assert failure not in output, output
-        assert not sample.exists(), output
-        assert (path / "data/Trash/files/isolated.cache").is_file(), output
+        for sample in samples:
+            assert not sample.exists(), output
+            assert (path / "data/Trash/files" / sample.name).is_file(), output
         print("Quickshell verified inventory, grouped cleanup, scheduling and language switching.")
 
 

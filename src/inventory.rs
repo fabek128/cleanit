@@ -358,7 +358,12 @@ fn xdg_dirs(home: &Path) -> HashMap<String, PathBuf> {
                 })
                 .or_else(|| Path::new(raw).is_absolute().then(|| PathBuf::from(raw)));
             if let Some(path) = path {
-                dirs.insert(id.to_ascii_lowercase(), path);
+                let id = if id == "DOWNLOAD" {
+                    "downloads".to_owned()
+                } else {
+                    id.to_ascii_lowercase()
+                };
+                dirs.insert(id, path);
             }
         }
     }
