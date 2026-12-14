@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import Quickshell
+import Quickshell.Io
 import QtCore as Core
 import QtQuick
 import QtQuick.Controls
@@ -57,6 +58,17 @@ ShellRoot {
 
     Theme { id: appTheme }
     Engine { id: appEngine; language: root.language }
+    Process {
+        command: ["/bin/sh", "-c", 'exec "$@"', "cleanit", appEngine.binary, "tray"]
+        running: Quickshell.env("QT_QPA_PLATFORM") !== "offscreen"
+            && Quickshell.env("QT_QPA_PLATFORM") !== "minimal"
+        stdout: SplitParser {
+            onRead: line => {
+                if (line === "activate")
+                    window.activateFromTray()
+            }
+        }
+    }
     Connections {
         target: root.cleaningScreen
         ignoreUnknownSignals: true
@@ -87,7 +99,17 @@ ShellRoot {
         color: appTheme.background
         onClosed: Qt.quit()
 
+        function activateFromTray() {
+            if (visible && windowFrame.Window.window?.active) {
+                visible = false
+            } else {
+                visible = true
+                Qt.callLater(() => windowFrame.Window.window?.requestActivate())
+            }
+        }
+
         Rectangle {
+            id: windowFrame
             anchors.fill: parent
             color: appTheme.background
             border.color: appTheme.accent

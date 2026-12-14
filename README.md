@@ -25,6 +25,8 @@ CLEANIT_BIN="$PWD/target/release/cleanit" quickshell -p "$PWD/quickshell/shell.q
 
 If you omit `CLEANIT_BIN`, the window looks for `cleanit` on your `PATH`. To verify that the interface loads without a desktop session, launch Quickshell with `QT_QPA_PLATFORM=offscreen` and `QT_QUICK_BACKEND=software`, and point the XDG directories to a temporary location. In the window, press **1**, **2**, or **3** to switch sections. Press **F5** to refresh Storage.
 
+While Cleanit is running, a trash-can icon appears in the system tray on desktops that support StatusNotifierItem. Click it to show or hide the window. Closing the window exits Cleanit and removes the icon.
+
 ## Languages
 
 Open the Cleanit menu or press **Ctrl+,** to choose **Spanish**, **English**, or **System language**. The choice takes effect immediately and is saved in `$XDG_CONFIG_HOME/cleanit/preferences.ini`, which defaults to `~/.config/cleanit/preferences.ini`.

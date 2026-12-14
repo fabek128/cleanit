@@ -5,14 +5,7 @@ use std::process::ExitCode;
 
 fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
     if matches!(operation, "work.watch" | "inventory.watch") {
-        // These asynchronous listeners have no work of their own once the UI exits.
-        let parent = unsafe { libc::getppid() };
-        if parent <= 1
-            || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } != 0
-            || unsafe { libc::getppid() } != parent
-        {
-            return Err("watch-parent-unavailable".into());
-        }
+        work::exit_with_parent()?;
     }
     match operation {
         "work.status" => return work::status(),

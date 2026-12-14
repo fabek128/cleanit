@@ -167,3 +167,15 @@ pub(crate) fn progress(data: Value) {
         }
     });
 }
+
+/// Stop a desktop helper if its Quickshell parent exits unexpectedly.
+pub(crate) fn exit_with_parent() -> Result<(), String> {
+    let parent = unsafe { libc::getppid() };
+    if parent <= 1
+        || unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) } != 0
+        || unsafe { libc::getppid() } != parent
+    {
+        return Err("watch-parent-unavailable".into());
+    }
+    Ok(())
+}

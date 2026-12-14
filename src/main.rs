@@ -19,6 +19,7 @@ mod paths;
 mod rules;
 mod schedule;
 mod trash;
+mod tray;
 mod work;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -79,6 +80,15 @@ fn run(args: &[String], messages: &i18n::Messages) -> Result<String, String> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
+    if matches!(args.as_slice(), [arg] if arg == "tray") {
+        if let Err(error) =
+            work::exit_with_parent().and_then(|()| tray::run().map_err(|error| error.to_string()))
+        {
+            eprintln!("cleanit tray: {error}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
     if args.first().is_some_and(|arg| arg == "api") {
         return api::run(&args[1..]);
     }
