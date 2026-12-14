@@ -7,6 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 thread_local! {
@@ -152,18 +153,38 @@ pub(crate) fn cancelled() -> bool {
     })
 }
 
+/// Where progress events go: the API streams them on stdout; the CLI keeps
+/// stdout for its final result and either drops them or writes them to stderr.
+#[derive(Clone, Copy)]
+pub(crate) enum ProgressOutput {
+    Stdout = 0,
+    Silent = 1,
+    Stderr = 2,
+}
+
+static PROGRESS_OUTPUT: AtomicU8 = AtomicU8::new(ProgressOutput::Stdout as u8);
+
+pub(crate) fn set_progress_output(output: ProgressOutput) {
+    PROGRESS_OUTPUT.store(output as u8, Ordering::Relaxed);
+}
+
 pub(crate) fn progress(data: Value) {
+    let output = PROGRESS_OUTPUT.load(Ordering::Relaxed);
+    if output == ProgressOutput::Silent as u8 {
+        return;
+    }
     ACTIVE.with(|active| {
         if let Some(work) = active.borrow_mut().as_mut() {
             work.sequence += 1;
-            let _ = writeln!(
-                io::stdout().lock(),
-                "{}",
-                json!({
-                    "version": 1, "operation": work.operation, "work_id": work.id,
-                    "event": "progress", "sequence": work.sequence, "data": data
-                })
-            );
+            let event = json!({
+                "version": 1, "operation": work.operation, "work_id": work.id,
+                "event": "progress", "sequence": work.sequence, "data": data
+            });
+            let _ = if output == ProgressOutput::Stderr as u8 {
+                writeln!(io::stderr().lock(), "{event}")
+            } else {
+                writeln!(io::stdout().lock(), "{event}")
+            };
         }
     });
 }

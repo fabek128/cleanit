@@ -44,15 +44,26 @@ To add a language, register its code and name in `quickshell/translations.js`, a
 
 ## Command line
 
+`cleanit help` lists every command, and the [command-line guide](docs/cli.md) explains each one with examples and the recommended workflow for agents. Commands print readable text by default and one JSON object with `--json`, so people and agents can use the same interface. TASK is a scheduled task id or its exact name.
+
 ```sh
-./target/release/cleanit --version
-./target/release/cleanit status
-./target/release/cleanit api inventory
-./target/release/cleanit api folders
-./target/release/cleanit api schedule.list
+cleanit status
+cleanit storage | folders | history | trash list | work status
+cleanit schedule list
+cleanit schedule show Fotos
+cleanit schedule simulate Fotos              # dry run, prints a PLAN
+cleanit schedule run Fotos --plan PLAN --yes
+cleanit schedule create --kind rule --folder ~/Pictures --name Fotos --min-age-days 30
+cleanit schedule notify Fotos --execution on --result on
+cleanit clean scan personal --folder ~/Downloads   # prints a PLAN
+cleanit clean files PLAN
+cleanit clean preview PLAN --exclude FILE_ID
+cleanit clean apply PLAN --yes
 ```
 
-The `status` command preserves the `state`, `version`, and `os` keys. The interface calls the engine with `cleanit api OPERATION [JSON|-]`. Pass `-` to read the JSON object from standard input. Responses identify the version, operation, and result. Long-running operations may emit NDJSON events before the final response.
+Anything that moves files takes two steps. First, a simulation or scan returns a plan. Then the run or apply command needs that plan and `--yes`. A plan expires after 24 hours, and a scheduled task's plan also expires when the task changes. Files always go to the Trash. Emptying the Trash, which deletes files permanently, is only available in the Cleanit window. With `--json`, stdout holds exactly one object, either `{"ok":true,"command":...,"data":...}` or `{"ok":false,"command":...,"error":{"code":...,"message":...}}`. Progress goes to stderr as NDJSON only with `--progress`. Exit codes: `0` success, `1` operation failed, `2` invalid usage, `3` a confirmation or current plan is required.
+
+The interface calls the engine directly with `cleanit api OPERATION [JSON|-]`. Pass `-` to read the JSON object from standard input. Responses identify the version, operation, and result. Long-running operations may emit NDJSON events before the final response. The `status` command preserves the `state`, `version`, and `os` keys.
 
 ## Reproducible visual comparison
 

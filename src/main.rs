@@ -4,6 +4,8 @@
 //!   cleanit status      Imprime el estado en formato `clave=valor`, una línea por clave.
 //!   cleanit --version   Imprime la versión del binario.
 //!
+//!   cleanit help        Describe los comandos para personas y agentes (ver `cli`).
+//!
 //!   cleanit api OP [JSON|-]   Ejecuta una operación del motor.
 
 use std::env;
@@ -12,6 +14,7 @@ use std::process::ExitCode;
 
 mod api;
 mod cleaning;
+mod cli;
 mod groups;
 mod i18n;
 mod inventory;
@@ -70,6 +73,7 @@ fn run(args: &[String], messages: &i18n::Messages) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("status") if args.len() == 1 => Ok(render_status(&collect_status())),
         Some("--version") | Some("-V") if args.len() == 1 => Ok(format!("cleanit {VERSION}\n")),
+        Some("--help") | Some("-h") if args.len() == 1 => Ok(cli::HELP.to_string()),
         Some(other) => Err(format!(
             "{}: `{other}`. {}",
             messages.invalid_argument, messages.usage
@@ -91,6 +95,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|arg| arg == "api") {
         return api::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| cli::handles(arg)) {
+        return cli::run(&args);
     }
     match run(&args, i18n::from_environment()) {
         Ok(out) => {
@@ -153,16 +160,16 @@ mod tests {
 
     #[test]
     fn argument_errors_are_localized() {
-        let args = ["clean".to_string()];
+        let args = ["bogus".to_string()];
         let en = i18n::for_locale("en");
         let es = i18n::for_locale("es");
         assert_eq!(
             run(&args, en).unwrap_err(),
-            "unrecognized argument: `clean`. Usage: cleanit status | cleanit --version"
+            "unrecognized argument: `bogus`. Usage: cleanit help | cleanit status | cleanit --version"
         );
         assert_eq!(
             run(&args, es).unwrap_err(),
-            "argumento no reconocido: `clean`. Uso: cleanit status | cleanit --version"
+            "argumento no reconocido: `bogus`. Uso: cleanit help | cleanit status | cleanit --version"
         );
         assert_eq!(run(&[], en).unwrap_err(), en.usage);
         assert_eq!(run(&[], es).unwrap_err(), es.usage);

@@ -92,7 +92,7 @@ fn manifest_path(id: &str) -> Result<PathBuf, String> {
     }
     Ok(state_dir()?.join(format!("{id}.json")))
 }
-fn random_id() -> String {
+pub(crate) fn random_id() -> String {
     let mut b = [0u8; 16];
     if File::open("/dev/urandom")
         .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b))

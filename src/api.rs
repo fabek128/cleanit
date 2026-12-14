@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::process::ExitCode;
 
-fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
+pub(crate) fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
     if matches!(operation, "work.watch" | "inventory.watch") {
         work::exit_with_parent()?;
     }
