@@ -1,5 +1,7 @@
 # Cleanit
 
+> **Estado pre-alpha.** Cleanit está en desarrollo y no debe usarse en entornos de producción.
+
 Cleanit es una aplicación nativa de mantenimiento para Omarchy. Usa Rust para consultar y procesar archivos y Quickshell/QML para la interfaz.
 
 | Sección | Funciones |
