@@ -31,6 +31,18 @@ FIXTURE = r"""
                 if (!storagePage.devices.length)
                     return
                 console.log("SMOKE inventory " + storagePage.devices.length)
+                if (storagePage.overviewMode !== "chart")
+                    throw new Error("storage should open in the chart view")
+                for (const type of ["bars", "disks", "map", "pie"]) {
+                    findControl(storagePage, "storage-chart-" + type).click()
+                    if (storagePage.chartType !== type)
+                        throw new Error("chart switch failed: " + type)
+                }
+                findControl(storagePage, "storage-view-detail").click()
+                if (storagePage.overviewMode !== "detail")
+                    throw new Error("detailed view switch failed")
+                findControl(storagePage, "storage-view-chart").click()
+                console.log("SMOKE storage charts")
                 root.section = 1
                 break
             case 1:
@@ -149,7 +161,7 @@ def main():
             raise AssertionError(failure.stdout or failure.stderr) from failure
         output = result.stdout + result.stderr
         assert result.returncode == 0, output
-        for marker in ("inventory", "cleaning", "scheduling", "English"):
+        for marker in ("inventory", "storage charts", "cleaning", "scheduling", "English"):
             assert f"SMOKE {marker}" in output, output
         for failure in ("TypeError", "Unable to assign", "ReferenceError"):
             assert failure not in output, output

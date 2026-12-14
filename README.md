@@ -6,7 +6,7 @@ Cleanit is a native maintenance application for Omarchy. It uses Rust to inspect
 
 | Section | Features |
 | --- | --- |
-| Storage | Inventory of devices, partitions, and mounts. Capacity information, storage details, and on-demand folder analysis. |
+| Storage | Charts of storage use (pie, bars, disks and partitions, treemap) with a detailed list of devices, partitions, and mounts. Capacity information, storage details, and on-demand folder analysis. |
 | Cleaning | Review temporary files, recognized caches, personal files, development artifacts, and items in the Trash. |
 | Scheduling | Scheduled scans, folder cleanup rules, simulations, history, and notification preferences. |
 

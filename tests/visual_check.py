@@ -22,7 +22,7 @@ PDF = ROOT / "docs/Cleanit — UI para Omarchy.pdf"
 FIXTURE = r'''
     function grabDialog(name) {
         const target = Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/" + name
-        visualClient.grabToImage(result => result.saveToFile(target + ".png"))
+        windowFrame.grabToImage(result => result.saveToFile(target + ".png"))
         const page = name === "schedule-simulation" ? root.schedulingScreen : root.cleaningScreen
         page.fixtureGrabOverlay(target + "-overlay.png")
     }
@@ -42,10 +42,11 @@ FIXTURE = r'''
                     {id:"lvm", source:"/dev/mapper/vg0", device:"/dev/mapper/vg0-data", mountpoint:"/mnt/data", filesystem:"ext4", model:"vg0", capacity_bytes:500000000000, used_bytes:190000000000, available_bytes:310000000000},
                     {id:"nas", source:"nas.local", device:"nas.local:/share", mountpoint:"/mnt/nas", filesystem:"nfs", model:"nas.local", connection:"network", capacity_bytes:4000000000000, used_bytes:2800000000000, available_bytes:1200000000000}]
                 storagePage.devices = devices; storagePage.selected = devices[1]; storagePage.error = null
+                storagePage.overviewMode = "detail"
                 storagePage.folders = [{id:"desktop",path:"/home/user/Desktop",available:true},{id:"documents",path:"/home/user/Documents",available:true},{id:"downloads",path:"/home/user/Downloads",available:true},{id:"pictures",path:"/home/user/Pictures",available:true},{id:"music",path:"/home/user/Music",available:true},{id:"videos",path:"/home/user/Videos",available:true}]
                 root.section = 0
             } else if (phase === 1) {
-                visualClient.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/storage-" + Quickshell.env("CLEANIT_APPEARANCE") + ".png"))
+                windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/storage-" + Quickshell.env("CLEANIT_APPEARANCE") + ".png"))
             } else if (phase === 2) {
                 cleanPage.category = "cache"; cleanPage.rootPath = "/home/user/.cache/firefox"
                 cleanPage.locations = [{name:"Firefox",path:"/home/user/.cache/firefox"}]
@@ -72,7 +73,7 @@ FIXTURE = r'''
                     if (index !== 3) cleanPage.setGroup(exampleGroups[index], true)
                 root.section = 1
             } else if (phase === 3) {
-                visualClient.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/cleaning-" + Quickshell.env("CLEANIT_APPEARANCE") + ".png"))
+                windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/cleaning-" + Quickshell.env("CLEANIT_APPEARANCE") + ".png"))
             } else if (phase === 4) {
                 schedulePage.schedules = [
                     {id:"scan-fixture",kind:"scan",name:"Escaneo semanal",scope:"~/Descargas y /datos",frequency:"weekly",time:"10:00",timezone:"local",enabled:true,run_state:"running",
@@ -94,7 +95,7 @@ FIXTURE = r'''
                 schedulePage.notifications = {enabled:true,include_names:false}
                 root.currentWork = "1 trabajo de disco en curso"; root.section = 2
             } else if (phase === 5) {
-                visualClient.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/scheduling-" + Quickshell.env("CLEANIT_APPEARANCE") + ".png"))
+                windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/scheduling-" + Quickshell.env("CLEANIT_APPEARANCE") + ".png"))
             } else if (phase === 6 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
                 root.currentWork = ""
                 storagePage.folder = {id:"downloads", path:"/home/user/Downloads", available:true}; storagePage.showDetail = true
@@ -108,7 +109,7 @@ FIXTURE = r'''
                             relative_path:name,logical_bytes:String(bytes),modified_unix:1797149120-1440200*(index+1)})),next_cursor:null}
                 root.section = 0
             } else if (phase === 7 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
-                visualClient.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/folder-dark.png"))
+                windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/folder-dark.png"))
             } else if (phase === 8 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
                 // The narrow fixture runs in a separate 480×860 window below.
             } else if (phase === 9 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
@@ -117,7 +118,7 @@ FIXTURE = r'''
                 window.implicitWidth = 1280; window.implicitHeight = 800; root.section = 1
                 cleanPage.groups = []; cleanPage.scan = null; cleanPage.busy = true; cleanPage.progress = {files:2847, logical_bytes:"2300000000"}
             } else if (phase === 11 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
-                visualClient.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/cleaning-progress.png"))
+                windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/cleaning-progress.png"))
             } else if (phase === 12 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
                 cleanPage.groups = exampleGroups; cleanPage.focusGroup(exampleGroups[0]); cleanPage.busy = false
                 cleanPage.preview = {items:14538, estimate_bytes:"3900000000",available_count:14538,unavailable_count:0}; cleanPage.fixtureConfirm()
@@ -130,7 +131,7 @@ FIXTURE = r'''
             } else if (phase === 16 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
                 cleanPage.fixtureCloseConfirm(); cleanPage.error = null; cleanPage.stage = "summary"; cleanPage.receipt = {trashed:3,omitted:1,results:[{id:"item4",status:"omitted",reason:"trash_unavailable"}]}
             } else if (phase === 17 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
-                visualClient.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/cleaning-summary.png"))
+                windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/cleaning-summary.png"))
             } else if (phase === 18 && Quickshell.env("CLEANIT_APPEARANCE") === "dark") {
                 root.section = 2
                 schedulePage.selected = schedulePage.schedules.find(item => item.id === "var-rule-fixture")
@@ -178,14 +179,14 @@ def main():
         scheduling.write_text(scheduling_source)
         shell = ui / "shell.qml"
         source = shell.read_text()
-        source = source.replace("        Rectangle {\n            anchors.fill: parent", "        Rectangle {\n            id: visualClient\n            anchors.fill: parent", 1)
+        source = source.replace("            id: windowFrame", "            id: windowFrame\n            property alias visualAnchor: windowFrame", 1)
         fixture = FIXTURE.replace("cleanPage.", "root.cleaningScreen.").replace("schedulePage.", "root.schedulingScreen.")
         for component, identity in (("Storage", "storagePage"),):
             needle = component + " {"
             if needle not in source:
                 raise RuntimeError(f"Could not locate {needle} in shell.qml")
             source = source.replace(needle, needle + "\n                        id: " + identity, 1)
-        if "id: visualClient" not in source:
+        if "id: windowFrame" not in source:
             raise RuntimeError("Could not locate shell client rectangle")
         end = source.rfind("\n}")
         if end < 0:
@@ -228,7 +229,7 @@ def main():
                         .map(([name,bytes],index)=>({id:String(index),path:"/home/user/Downloads/"+name,
                             relative_path:name,logical_bytes:String(bytes),modified_unix:1797149120-1440200*(index+1)})),next_cursor:null}
             } else if (phase === 1) {
-                visualClient.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/folder-narrow.png"))
+                windowFrame.grabToImage(result => result.saveToFile(Quickshell.env("CLEANIT_VISUAL_OUTPUT") + "/folder-narrow.png"))
             } else Qt.quit()
             phase++
         }

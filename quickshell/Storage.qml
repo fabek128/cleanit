@@ -20,6 +20,9 @@ Item {
     property bool busy: false
     property bool narrow: width < 850
     property bool showDetail: false
+    // "chart" is the default graphical overview; "detail" is the device list.
+    property string overviewMode: "chart"
+    property string chartType: "pie"
     property string search: ""
     property string age: ""
     property string minimumSize: ""
@@ -200,32 +203,81 @@ Item {
                 width: overview.availableWidth
                 spacing: 12
 
-                RowLayout {
+                GridLayout {
+                    id: overviewHeader
+                    // Title and controls share a row only when there is room for both.
+                    readonly property bool compact: overview.availableWidth < 760
                     Layout.fillWidth: true
                     Layout.topMargin: 18
                     Layout.leftMargin: page.narrow ? 14 : 24
                     Layout.rightMargin: page.narrow ? 14 : 24
-                    spacing: 14
-                    Caption {
-                        theme: page.theme
-                        text: page.tr("Drives and\npartitions")
-                        font.bold: true
-                        font.pixelSize: 15
-                    }
-                    Caption {
-                        theme: page.theme
-                        text: page.tr("Quick metadata · no recursive scan")
-                        muted: true
-                        font.pixelSize: 12
+                    columns: 1
+                    columnSpacing: 14
+                    rowSpacing: 10
+                    RowLayout {
                         Layout.fillWidth: true
-                        wrapMode: Text.Wrap
+                        spacing: 14
+                        Caption {
+                            theme: page.theme
+                            text: overviewHeader.compact ? page.tr("Drives and\npartitions").replace("\n", " ")
+                                : page.tr("Drives and\npartitions")
+                            font.bold: true
+                            font.pixelSize: 15
+                        }
+                        Caption {
+                            theme: page.theme
+                            text: page.tr("Quick metadata · no recursive scan")
+                            muted: true
+                            font.pixelSize: 12
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.minimumWidth: 0
+                            elide: Text.ElideRight
+                        }
+                        CleanButton {
+                            theme: page.theme
+                            text: overviewHeader.compact ? "F5" : page.tr("Refresh F5")
+                            iconPath: "M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"
+                            alignLeft: true
+                            Accessible.name: page.tr("Refresh F5")
+                            onClicked: page.refresh()
+                        }
                     }
-                    CleanButton {
-                        theme: page.theme
-                        text: page.tr("Refresh F5")
-                        iconPath: "M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"
-                        alignLeft: true
-                        onClicked: page.refresh()
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        CleanButton {
+                            objectName: "storage-view-chart"
+                            theme: page.theme
+                            text: page.tr("Chart")
+                            primary: page.overviewMode === "chart"
+                            onClicked: page.overviewMode = "chart"
+                        }
+                        CleanButton {
+                            objectName: "storage-view-detail"
+                            theme: page.theme
+                            text: page.tr("Detailed")
+                            primary: page.overviewMode === "detail"
+                            onClicked: page.overviewMode = "detail"
+                        }
+                        Rectangle {
+                            visible: page.overviewMode === "chart"
+                            width: 1
+                            height: 30
+                            color: page.theme.border
+                        }
+                        Repeater {
+                            model: page.overviewMode === "chart"
+                                ? [["pie", page.tr("Pie")], ["bars", page.tr("Bars")], ["disks", page.tr("Disks")], ["map", page.tr("Map")]] : []
+                            delegate: CleanButton {
+                                required property var modelData
+                                objectName: "storage-chart-" + modelData[0]
+                                theme: page.theme
+                                text: modelData[1]
+                                primary: page.chartType === modelData[0]
+                                onClicked: page.chartType = modelData[0]
+                            }
+                        }
                     }
                 }
 
@@ -253,7 +305,26 @@ Item {
                     }
                 }
 
+                StorageCharts {
+                    id: storageCharts
+                    visible: page.overviewMode === "chart"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: page.narrow ? 14 : 24
+                    Layout.rightMargin: page.narrow ? 14 : 24
+                    theme: page.theme
+                    language: page.language
+                    devices: page.devices
+                    selectedId: page.folder === null ? page.selected?.id || "" : ""
+                    chartType: page.chartType
+                    onPicked: entry => {
+                        page.selected = entry
+                        page.folder = null
+                        page.showDetail = true
+                    }
+                }
+
                 ColumnLayout {
+                    visible: page.overviewMode === "detail"
                     Layout.fillWidth: true
                     spacing: 0
                     Repeater {
@@ -328,6 +399,8 @@ Item {
                                     border.color: page.theme.accent
                                 }
                                 contentItem: RowLayout {
+                                    // Below this width the row drops the bar and shortens the size column.
+                                    readonly property bool tight: overview.availableWidth < 760
                                     spacing: 14
                                     Caption {
                                         theme: page.theme
@@ -336,8 +409,9 @@ Item {
                                                + partition.entry.sharedMembers.length : "")
                                             + "\n" + (partition.entry.mountpoint || page.tr("Unmounted"))
                                             + (partition.entry.readonly ? page.tr("  · Read only") : "")
-                                        Layout.preferredWidth: 238
-                                        Layout.fillWidth: page.narrow
+                                        Layout.preferredWidth: parent.tight ? 1 : 238
+                                        Layout.minimumWidth: 0
+                                        Layout.fillWidth: page.narrow || parent.tight
                                         elide: Text.ElideRight
                                         font.pixelSize: 12
                                     }
@@ -348,7 +422,7 @@ Item {
                                         muted: true
                                     }
                                     Rectangle {
-                                        visible: !page.narrow && Boolean(partition.entry.used_bytes)
+                                        visible: !page.narrow && !parent.tight && Boolean(partition.entry.used_bytes)
                                         Layout.fillWidth: true
                                         implicitHeight: 4
                                         color: page.theme.track
@@ -358,17 +432,20 @@ Item {
                                             color: partition.used >= 0.85 ? page.theme.warning : page.theme.accent
                                         }
                                     }
-                                    Item { Layout.fillWidth: true; visible: !page.narrow && !partition.entry.used_bytes }
+                                    Item { Layout.fillWidth: true; visible: !page.narrow && !parent.tight && !partition.entry.used_bytes }
                                     Caption {
                                         visible: !page.narrow
                                         theme: page.theme
-                                        text: partition.entry.capacity_bytes && partition.entry.used_bytes
+                                        text: parent.tight
+                                            ? (partition.entry.capacity_bytes ? page.size(partition.entry.capacity_bytes)
+                                               + (partition.entry.used_bytes ? " · " + Math.round(partition.used * 100) + " %" : "") : "—")
+                                            : partition.entry.capacity_bytes && partition.entry.used_bytes
                                             ? page.size(partition.entry.used_bytes) + page.tr(" of ")
                                                 + page.size(partition.entry.capacity_bytes) + " · " + Math.round(partition.used * 100) + " %"
                                             : partition.entry.capacity_bytes ? page.tr("Size ") + page.size(partition.entry.capacity_bytes)
                                             : page.tr("Usage unknown")
                                         horizontalAlignment: Text.AlignRight
-                                        Layout.preferredWidth: 196
+                                        Layout.preferredWidth: parent.tight ? 112 : 196
                                         elide: Text.ElideRight
                                         font.pixelSize: 11
                                     }
@@ -424,7 +501,8 @@ Item {
 
         Rectangle {
             visible: (!page.narrow || page.showDetail) && (page.selected !== null || page.folder !== null)
-            Layout.preferredWidth: 420
+            // The detail panel gives way to the charts on smaller windows.
+            Layout.preferredWidth: Math.round(Math.max(320, Math.min(420, page.width * 0.38)))
             Layout.fillWidth: page.narrow
             Layout.fillHeight: true
             color: page.narrow ? page.theme.background : page.theme.surface
