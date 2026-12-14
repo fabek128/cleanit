@@ -1,20 +1,20 @@
 # Cleanit
 
-> **Estado pre-alpha.** Cleanit está en desarrollo y no debe usarse en entornos de producción.
+> **Pre-alpha.** Cleanit is under development and should not be used in production environments.
 
-Cleanit es una aplicación nativa de mantenimiento para Omarchy. Usa Rust para consultar y procesar archivos y Quickshell/QML para la interfaz.
+Cleanit is a native maintenance application for Omarchy. It uses Rust to inspect and process files and Quickshell/QML for the interface.
 
-| Sección | Funciones |
+| Section | Features |
 | --- | --- |
-| Almacenamiento | Inventario de dispositivos, particiones y montajes. Capacidad, detalle y análisis de carpetas a pedido. |
-| Limpieza | Revisión de temporales, cachés reconocidas, archivos personales, artefactos de desarrollo y papelera. |
-| Programación | Escaneos programados, reglas de temporales, simulaciones, historial y preferencias de avisos. |
+| Storage | Inventory of devices, partitions, and mounts. Capacity information, storage details, and on-demand folder analysis. |
+| Cleaning | Review temporary files, recognized caches, personal files, development artifacts, and items in the Trash. |
+| Scheduling | Scheduled scans, temporary file rules, simulations, history, and notification preferences. |
 
-Las referencias visuales, la especificación y el [plan de cinco fases](docs/plan-implementacion.md) están en `docs/`.
+The visual references, specification, and [five-phase implementation plan](docs/plan-implementacion.md) are in `docs/`.
 
-## Compilar y abrir
+## Build and launch
 
-Requisitos de compilación: Rust con Cargo. La interfaz necesita Quickshell y sus módulos Qt 6. Para consultas complementarias se usan `lsblk` y `xdg-open` si están disponibles. La programación usa systemd de usuario y las notificaciones usan `notify-send`.
+Building Cleanit requires Rust and Cargo. The interface requires Quickshell and its Qt 6 modules. Cleanit uses `lsblk` for additional device information and `xdg-open` to open locations when available. Scheduling uses the systemd user manager, and notifications use `notify-send`.
 
 ```sh
 cargo fmt --check
@@ -23,24 +23,24 @@ cargo build --release
 CLEANIT_BIN="$PWD/target/release/cleanit" quickshell -p "$PWD/quickshell/shell.qml"
 ```
 
-Si omitís `CLEANIT_BIN`, la ventana busca `cleanit` en el `PATH`. Para verificar la carga sin escritorio podés iniciar Quickshell con `QT_QPA_PLATFORM=offscreen` y `QT_QUICK_BACKEND=software`, redirigiendo los directorios XDG a una ubicación temporal. En la ventana, **1**, **2** y **3** cambian de sección. **F5** actualiza Almacenamiento.
+If you omit `CLEANIT_BIN`, the window looks for `cleanit` on your `PATH`. To verify that the interface loads without a desktop session, launch Quickshell with `QT_QPA_PLATFORM=offscreen` and `QT_QUICK_BACKEND=software`, and point the XDG directories to a temporary location. In the window, press **1**, **2**, or **3** to switch sections. Press **F5** to refresh Storage.
 
-## Idiomas / Languages
+## Languages
 
-Abrí el menú de la marca Cleanit o usá **Ctrl+,** para elegir **Español**, **English** o **Idioma del sistema / System language**. La elección se aplica en el momento y se guarda en `$XDG_CONFIG_HOME/cleanit/preferences.ini` (por defecto, `~/.config/cleanit/preferences.ini`).
+Open the Cleanit menu or press **Ctrl+,** to choose **Spanish**, **English**, or **System language**. The choice takes effect immediately and is saved in `$XDG_CONFIG_HOME/cleanit/preferences.ini`, which defaults to `~/.config/cleanit/preferences.ini`.
 
-Con **Idioma del sistema**, Cleanit consulta `CLEANIT_LANG`, `LC_ALL`, `LC_MESSAGES` y `LANG`, en ese orden. Un locale como `es_AR.UTF-8` usa español. El idioma de respaldo es inglés. Los diagnósticos humanos del binario también consultan ese entorno.
+With **System language** selected, Cleanit checks `CLEANIT_LANG`, `LC_ALL`, `LC_MESSAGES`, and `LANG` in that order. A locale such as `es_AR.UTF-8` selects Spanish. English is the fallback language. The command-line diagnostics also use these environment variables.
 
-Para agregar un idioma, registrá su código y nombre en `quickshell/translations.js`, agregá su catálogo a `messages`, `screens` y `errors`, e incluí el mismo código en `src/i18n.rs`.
+To add a language, register its code and name in `quickshell/translations.js`, add its translations to `messages`, `screens`, and `errors`, and register the same code in `src/i18n.rs`.
 
-## Operaciones de mantenimiento
+## Maintenance operations
 
-- Los análisis se inician a pedido. Elegí una carpeta o una ubicación reconocida y revisá las entradas antes de confirmar su envío a la papelera.
-- Las rutas de temporales y cachés que el motor acepta se muestran en sus categorías. La revisión permite seleccionar todo un grupo o excluir elementos individuales. Para artefactos de desarrollo, elegí un directorio `target` o `node_modules` con el archivo de proyecto correspondiente.
-- El vaciado permanente se confirma por separado y opera sobre las entradas seleccionadas de la papelera del usuario. Cleanit busca un destino seguro en el volumen correspondiente y omite los elementos cuyo volumen carezca de uno.
-- La programación arranca inactiva. Creá una tarea, ejecutá su simulación y activá la revisión simulada. Las reglas automáticas se limitan a temporales propios en ubicaciones reconocidas, como `/tmp`, `/var/tmp` y el directorio temporal de Cleanit bajo `$XDG_CACHE_HOME/cleanit/tmp`. Los temporizadores se guardan como unidades de systemd del usuario con nombres de Cleanit.
+- Scans run on demand. Choose a folder or a recognized location and review the results before confirming which items to move to the Trash.
+- The temporary file and cache categories show the locations the engine supports. You can select an entire group or exclude individual items. For development artifacts, choose a `target` or `node_modules` directory in a project with the corresponding project file.
+- Permanently deleting selected items from the user's Trash requires a separate confirmation. When moving files to the Trash, Cleanit looks for a safe destination on the same volume and skips items on volumes without one.
+- Scheduling is disabled by default. Create a task, preview it in a simulation, and activate the revision you reviewed. Automatic rules apply only to temporary files you own in recognized locations such as `/tmp`, `/var/tmp`, and Cleanit's temporary directory at `$XDG_CACHE_HOME/cleanit/tmp`. Timers are stored as Cleanit systemd user units.
 
-## Terminal
+## Command line
 
 ```sh
 ./target/release/cleanit --version
@@ -50,14 +50,14 @@ Para agregar un idioma, registrá su código y nombre en `quickshell/translation
 ./target/release/cleanit api schedule.list
 ```
 
-`status` conserva sus claves `state`, `version` y `os`. El motor de la interfaz se invoca con `cleanit api OPERACIÓN [JSON|-]`. Con `-`, lee el objeto desde stdin. Las respuestas identifican la versión, operación y resultado. Las operaciones largas pueden emitir eventos NDJSON antes de la respuesta terminal.
+The `status` command preserves the `state`, `version`, and `os` keys. The interface calls the engine with `cleanit api OPERATION [JSON|-]`. Pass `-` to read the JSON object from standard input. Responses identify the version, operation, and result. Long-running operations may emit NDJSON events before the final response.
 
-## Comparación visual reproducible
+## Reproducible visual comparison
 
-Con el binario compilado, `pdftoppm` e ImageMagick instalados, ejecutá:
+After building the binary and installing `pdftoppm` and ImageMagick, run:
 
 ```sh
-python3 tests/visual_check.py /tmp/cleanit-comparaciones
+python3 tests/visual_check.py /tmp/cleanit-comparisons
 ```
 
-El script compara las 15 láminas con capturas en un entorno aislado. El [registro de validación](docs/validacion.md) documenta las pruebas, mediciones y diferencias pendientes. Las láminas 14 y 15 se cotejan con catálogos representativos de estados y componentes. El archivo `pixel-scores.tsv` registra el porcentaje bruto de píxeles cuya diferencia máxima es de 8 por canal RGB. Ese porcentaje incluye el rasterizado de texto y las diferencias de los datos de prueba.
+The script compares all 15 design reference pages with screenshots captured in an isolated environment. The [validation record](docs/validacion.md) documents the tests, measurements, and remaining differences. Pages 14 and 15 are compared with representative catalogs of states and components. The `pixel-scores.tsv` file records the raw percentage of pixels with a difference of at most 8 in each RGB channel. The score includes differences in text rendering and fixture data.
