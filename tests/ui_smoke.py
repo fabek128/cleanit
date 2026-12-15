@@ -138,18 +138,121 @@ FIXTURE = r"""
                 if (cleaning.receipt?.trashed !== 3)
                     throw new Error("grouped cleanup fixture failed " + JSON.stringify(cleaning.error))
                 console.log("SMOKE cleaning")
-                root.section = 2
+                cleaning.switchCategory("agent-history")
                 break
             case 6:
+                if (!cleaning.locations.length)
+                    return
+                if (cleaning.categoryName() !== "Historial de agentes" || cleaning.locations[0]?.name !== "Pi")
+                    throw new Error("agent history category failed")
+                cleaning.analyzeGroups()
+                break
+            case 7:
+                if (cleaning.busy)
+                    return
+                if (cleaning.groups[0]?.scan?.totals?.files !== 1 || cleaning.selectedGroupCount !== 0)
+                    throw new Error("agent history scan failed " + JSON.stringify(cleaning.groups))
+                findControl(cleaning, "cleanup-group-Pi").click()
+                findControl(cleaning, "continue-group-cleanup").click()
+                break
+            case 8:
+                if (cleaning.busy)
+                    return
+                if (cleaning.preview?.items !== 1 || cleaning.preview?.permanent_count !== 0)
+                    throw new Error("agent history preview failed " + JSON.stringify(cleaning.error))
+                cleaning.apply()
+                break
+            case 9:
+                if (cleaning.busy)
+                    return
+                if (cleaning.receipt?.trashed !== 1)
+                    throw new Error("agent history cleanup failed " + JSON.stringify(cleaning.error))
+                console.log("SMOKE agent history")
+                cleaning.switchCategory("llm-history")
+                break
+            case 10:
+                if (cleaning.categoryName() !== "Servidores LLM")
+                    throw new Error("local server category failed")
+                findControl(cleaning, "find-local-servers").click()
+                break
+            case 11:
+                if (cleaning.busy)
+                    return
+                const logs = Quickshell.env("XDG_STATE_HOME") + "/llama-server"
+                const server = cleaning.groups.find(group => group.name === "llama-server" && group.path === logs)
+                if (server?.scan?.entries?.[0]?.relative_path !== "server.log" || cleaning.selectedGroupCount !== 0)
+                    throw new Error("local server discovery failed " + JSON.stringify(cleaning.error || cleaning.groups))
+                const journal = findControl(cleaning, "open-cleanup-group-Ollama")
+                if (!journal?.enabled || findControl(cleaning, "cleanup-group-Ollama").visible)
+                    throw new Error("the shared journal must be inspectable without a cleanup checkbox")
+                journal.click()
+                const details = findControl(cleaning, "server-log-details")
+                if (cleaning.focusedGroup?.note !== "server_log_journal" || !details?.visible || cleaning.cleanupGroups.length)
+                    throw new Error("shared journal preview failed")
+                cleaning.showGroupDetails = false
+                cleaning.setGroup(server, true)
+                findControl(cleaning, "continue-group-cleanup").click()
+                break
+            case 12:
+                if (cleaning.busy)
+                    return
+                if (cleaning.preview?.items !== 1 || cleaning.preview?.permanent_count !== 0)
+                    throw new Error("server log preview failed " + JSON.stringify(cleaning.error))
+                cleaning.apply()
+                break
+            case 13:
+                if (cleaning.busy)
+                    return
+                if (cleaning.receipt?.trashed !== 1)
+                    throw new Error("server log cleanup failed " + JSON.stringify(cleaning.error || cleaning.receipt))
+                console.log("SMOKE LLM servers")
+                root.section = 2
+                break
+            case 14:
                 if (!root.schedulingScreen?.visible)
                     return
                 console.log("SMOKE scheduling")
                 root.selectedLanguage = "en"
                 break
-            case 7:
+            case 15:
                 if (root.language !== "en" || root.sections[0] !== "Storage")
                     throw new Error("language switch failed")
                 console.log("SMOKE English")
+                languageMenu.open()
+                let serviceMenu = null
+                for (let index = 0; index < languageMenu.count; index++) {
+                    const item = languageMenu.itemAt(index)
+                    if (item?.objectName === "open-cleanit-service-settings")
+                        serviceMenu = item
+                }
+                if (!serviceMenu)
+                    throw new Error("service settings are missing from the menu")
+                serviceMenu.click()
+                break
+            case 16:
+                if (root.serviceBusy)
+                    return
+                const serviceCheckbox = findControl(serviceSettings.contentItem, "cleanit-service-enabled")
+                if (!serviceSettings.visible || !serviceCheckbox?.enabled || serviceCheckbox.checked)
+                    throw new Error("service checkbox failed")
+                serviceCheckbox.click()
+                break
+            case 17:
+                if (root.serviceBusy)
+                    return
+                const enabledCheckbox = findControl(serviceSettings.contentItem, "cleanit-service-enabled")
+                const status = findControl(serviceSettings.contentItem, "cleanit-service-status")
+                if (!enabledCheckbox.checked || !root.serviceActive || status.text !== "Service running")
+                    throw new Error("service did not enable " + JSON.stringify(root.serviceState))
+                enabledCheckbox.click()
+                break
+            case 18:
+                if (root.serviceBusy)
+                    return
+                const disabledCheckbox = findControl(serviceSettings.contentItem, "cleanit-service-enabled")
+                if (disabledCheckbox.checked || root.serviceActive || !root.serviceState.installed)
+                    throw new Error("service did not stop " + JSON.stringify(root.serviceState))
+                console.log("SMOKE service")
                 Qt.quit()
                 break
             }
@@ -185,10 +288,57 @@ def main():
             samples.append(sample)
         ui = path / "ui"
         shutil.copytree(ROOT / "quickshell", ui)
+        pi_home = path / "pi"
+        pi_session = pi_home / "sessions/fixture/agent-session.jsonl"
+        pi_session.parent.mkdir(parents=True)
+        pi_session.write_text('{"type":"session"}\n', encoding="utf-8")
+        server_log = path / "state/llama-server/server.log"
+        server_log.parent.mkdir()
+        server_log.write_text("Generated server log.\n", encoding="utf-8")
+        fixture_bin = path / "bin"
+        fixture_bin.mkdir()
+        systemctl = fixture_bin / "systemctl"
+        systemctl.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "--user" ] && [ "$2" = "show" ]; then\n'
+            "  printf '%s\\n' Id=ollama.service LoadState=loaded StandardOutput=journal\n"
+            'fi\n', encoding="utf-8",
+        )
+        systemctl.chmod(0o700)
+        engine = fixture_bin / "cleanit"
+        engine.write_text(
+            '''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+operation = sys.argv[2]
+if operation not in ("service.status", "service.set"):
+    binary = os.environ["CLEANIT_TEST_ENGINE"]
+    os.execv(binary, [binary, *sys.argv[1:]])
+
+state_file = Path(os.environ["XDG_RUNTIME_DIR"]) / "fixture-service"
+if operation == "service.set":
+    payload = json.loads(sys.argv[3])
+    assert Path(payload["shell"]).is_file(), payload
+    state_file.write_text("running" if payload["enabled"] else "stopped")
+installed = state_file.exists()
+running = installed and state_file.read_text() == "running"
+print(json.dumps({"version": 1, "ok": True, "operation": operation,
+                  "data": {"available": True, "installed": installed, "managed": installed,
+                           "enabled": running, "active": running}}))
+''',
+            encoding="utf-8",
+        )
+        engine.chmod(0o700)
         env = os.environ.copy()
-        env.pop("WAYLAND_DISPLAY", None)
+        for name in ("WAYLAND_DISPLAY", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR",
+                     "OPENCODE_DB", "PI_CODING_AGENT_SESSION_DIR", "GEMINI_CLI_HOME", "LLAMA_ARG_LOG_FILE"):
+            env.pop(name, None)
         env.update({
             "HOME": str(path / "home"),
+            "PATH": str(fixture_bin) + os.pathsep + env["PATH"],
             "XDG_CONFIG_HOME": str(path / "config"),
             "XDG_DATA_HOME": str(path / "data"),
             "XDG_CACHE_HOME": str(path / "cache"),
@@ -196,8 +346,10 @@ def main():
             "XDG_RUNTIME_DIR": str(path / "runtime"),
             "QT_QPA_PLATFORM": "offscreen",
             "QT_QUICK_BACKEND": "software",
-            "CLEANIT_BIN": str(binary),
+            "CLEANIT_BIN": str(engine),
+            "CLEANIT_TEST_ENGINE": str(binary),
             "CLEANIT_LANG": "es_AR.UTF-8",
+            "PI_CODING_AGENT_DIR": str(pi_home),
         })
         shell = ui / "shell.qml"
         source = shell.read_text().replace("Storage {", "Storage {\n                        id: storagePage", 1)
@@ -211,14 +363,14 @@ def main():
             raise AssertionError(failure.stdout or failure.stderr) from failure
         output = result.stdout + result.stderr
         assert result.returncode == 0, output
-        for marker in ("inventory", "storage charts", "explorer", "cleaning", "scheduling", "English"):
+        for marker in ("inventory", "storage charts", "explorer", "cleaning", "agent history", "LLM servers", "scheduling", "English", "service"):
             assert f"SMOKE {marker}" in output, output
         for failure in ("TypeError", "Unable to assign", "ReferenceError"):
             assert failure not in output, output
-        for sample in samples:
+        for sample in [*samples, pi_session, server_log]:
             assert not sample.exists(), output
             assert (path / "data/Trash/files" / sample.name).is_file(), output
-        print("Quickshell verified inventory, folder exploration, grouped cleanup, scheduling and language switching.")
+        print("Quickshell verified inventory, folder exploration, grouped cleanup, agent history, LLM servers, scheduling, language and service settings.")
 
 
 if __name__ == "__main__":

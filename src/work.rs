@@ -25,7 +25,7 @@ pub(crate) struct WorkLock {
     _file: File,
 }
 
-fn directory() -> Result<PathBuf, String> {
+pub(crate) fn directory() -> Result<PathBuf, String> {
     let uid = unsafe { libc::geteuid() };
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)

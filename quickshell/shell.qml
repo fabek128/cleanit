@@ -25,6 +25,10 @@ ShellRoot {
     // True while the tray icon is registered. Closing the window then only hides it;
     // without a tray host, closing quits so Cleanit never runs unreachable.
     property bool trayReady: false
+    property var serviceState: null
+    property bool serviceBusy: false
+    property string serviceError: ""
+    readonly property bool serviceActive: serviceState?.managed === true && serviceState?.active === true
     property var backgroundWork: null
     readonly property string workLabel: currentWork || (backgroundWork
         ? label("Disk job running") : "")
@@ -53,18 +57,56 @@ ShellRoot {
     Component.onCompleted: {
         appEngine.call("work.status", {}, (data, error) => { if (!error) backgroundWork = data })
         watchWork()
+        refreshService(true)
     }
 
     function tr(key) { return Translations.translate(language, key) }
     function label(es, en) { return en === undefined ? Translations.screen(language, es)
             : language === "es" ? es : Translations.screen(language, en) }
 
+    function refreshService(startEnabled) {
+        if (serviceBusy)
+            return
+        serviceBusy = true
+        appEngine.call("service.status", {}, (data, error) => {
+            serviceBusy = false
+            serviceState = error ? { available: false } : data
+            if (startEnabled && data?.managed && data?.enabled && !data?.active)
+                setService(true)
+        })
+    }
+
+    function setService(enabled) {
+        if (serviceBusy)
+            return
+        serviceBusy = true
+        serviceError = ""
+        const shell = Quickshell.shellPath("shell.qml")
+        appEngine.call("service.set", { enabled, shell }, (data, error) => {
+            serviceBusy = false
+            if (error) {
+                serviceError = error.detail
+                refreshService(false)
+            } else {
+                serviceState = data
+            }
+        })
+    }
+
+    Timer {
+        interval: 10000
+        running: root.serviceState?.available === true || serviceSettings.visible
+        repeat: true
+        onTriggered: root.refreshService(false)
+    }
+
     Theme { id: appTheme }
     Engine { id: appEngine; language: root.language }
     Process {
         command: ["/bin/sh", "-c", 'exec "$@"', "cleanit",
                   "/usr/bin/env", "CLEANIT_LANG=" + root.language, appEngine.binary, "tray"]
-        running: Quickshell.env("QT_QPA_PLATFORM") !== "offscreen"
+        running: root.serviceState !== null && !root.serviceActive
+            && Quickshell.env("QT_QPA_PLATFORM") !== "offscreen"
             && Quickshell.env("QT_QPA_PLATFORM") !== "minimal"
         stdout: SplitParser {
             onRead: line => {
@@ -85,6 +127,7 @@ ShellRoot {
     IpcHandler {
         target: "cleanit"
         function open(): void { window.showFromBackground() }
+        function toggle(): void { window.activateFromTray() }
         function quit(): void { Qt.quit() }
     }
     Connections {
@@ -116,11 +159,54 @@ ShellRoot {
         implicitHeight: 800
         color: appTheme.background
         onClosed: {
-            if (!root.trayReady)
+            if (root.serviceActive || !root.trayReady)
                 Qt.quit()
             // The compositor already destroyed the surface; keep `visible` in sync so
             // showing the window again creates a new one.
             visible = false
+        }
+
+        Dialog {
+            id: serviceSettings
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            modal: true
+            width: Math.min(parent ? parent.width - 32 : 460, 460)
+            onOpened: root.refreshService(false)
+            background: Rectangle { color: appTheme.surface; border.color: appTheme.border }
+            header: Caption { theme: appTheme; text: root.label("Cleanit service"); font.bold: true; padding: 18 }
+            contentItem: ColumnLayout {
+                spacing: 12
+                CleanCheck {
+                    id: serviceToggle
+                    theme: appTheme
+                    objectName: "cleanit-service-enabled"
+                    Layout.fillWidth: true
+                    text: root.label("Run Cleanit as a service")
+                    checked: root.serviceState?.enabled === true && root.serviceState?.managed === true
+                    enabled: !root.serviceBusy && root.serviceState?.available === true
+                        && (!root.serviceState.installed || root.serviceState.managed)
+                    nextCheckState: () => serviceToggle.checkState
+                    onClicked: root.setService(!root.serviceState.enabled)
+                }
+                Caption {
+                    theme: appTheme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true
+                    text: root.label("Starts at login and stays available from the tray after you close the window.")
+                }
+                Caption {
+                    theme: appTheme; Layout.fillWidth: true; wrapMode: Text.Wrap
+                    objectName: "cleanit-service-status"
+                    color: root.serviceError ? appTheme.danger : appTheme.muted
+                    text: root.serviceError || root.label(
+                        root.serviceBusy ? "Checking the service…"
+                        : !root.serviceState?.available ? "The user systemd manager is unavailable."
+                        : root.serviceState.installed && !root.serviceState.managed ? "A different cleanit.service is registered with systemd."
+                        : root.serviceActive ? "Service running"
+                        : root.serviceState.enabled ? "Service stopped"
+                        : "Service disabled")
+                }
+                CleanButton { theme: appTheme; Layout.alignment: Qt.AlignRight; text: root.label("Done"); onClicked: serviceSettings.close() }
+            }
         }
 
         function showFromBackground() {
@@ -172,7 +258,7 @@ ShellRoot {
                             Layout.alignment: Qt.AlignVCenter
                             implicitHeight: 38
                             implicitWidth: 91
-                            Accessible.name: "Cleanit · " + root.tr("language")
+                            Accessible.name: root.label("Cleanit settings")
                             onClicked: languageMenu.open()
                             contentItem: RowLayout {
                                 spacing: 10
@@ -195,6 +281,12 @@ ShellRoot {
                             Menu {
                                 id: languageMenu
                                 y: brand.height
+                                MenuItem {
+                                    objectName: "open-cleanit-service-settings"
+                                    text: root.label("Cleanit service…")
+                                    onTriggered: serviceSettings.open()
+                                }
+                                MenuSeparator {}
                                 Repeater {
                                     model: root.languageOptions
                                     delegate: MenuItem {

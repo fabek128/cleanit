@@ -16,13 +16,19 @@ Item {
     property string rootPath: ""
     property var personalFolders: []
     property bool loadingPersonalFolders: true
-    property bool showPersonalDetails: false
-    readonly property bool compactPersonalDetails: category === "personal" && width < 1000 && showPersonalDetails
+    property bool showGroupDetails: false
+    readonly property bool compactGroupDetails: (category === "personal" || agentHistory || llmHistory) && width < 1000 && showGroupDetails
     property var locations: []
     property var groups: []
     property var groupSelections: ({})
     property var focusedGroup: null
-    readonly property bool supportsGroups: category === "cache" || category === "temporary" || category === "personal"
+    readonly property bool agentHistory: category === "agent-history"
+    readonly property bool llmHistory: category === "llm-history"
+    readonly property bool serverDetails: llmHistory && !!focusedGroup?.note
+    readonly property bool canCleanGroups: !llmHistory || groups.some(group => (group.scan?.totals?.files || 0) > 0)
+    readonly property bool supportsGroups: category === "cache" || category === "temporary" || category === "personal" || agentHistory || llmHistory
+    property var logFiles: []
+    property bool llmAnalyzed: false
     readonly property bool grouped: groups.length > 0
     readonly property int selectedGroupCount: Object.keys(groupSelections).filter(id => {
         const selection = groupSelections[id]
@@ -49,6 +55,8 @@ Item {
     property string stage: "review"
     readonly property var categories: [
         { id: "temporary", en: "Temporary files", detail: "Your files in recognized locations, subject to an age rule." },
+        { id: "agent-history", en: "Agent history", detail: "Local chats and saved context." },
+        { id: "llm-history", en: "LLM servers", detail: "Logs and chat history from local servers." },
         { id: "cache", en: "Regenerable caches", detail: "Application caches can be rebuilt. Profiles and sessions are excluded." },
         { id: "personal", en: "Personal files", detail: "Start with an empty selection. Review each file before moving it." },
         { id: "trash", en: "Trash", detail: "Emptying Trash is permanent and is confirmed separately." },
@@ -58,6 +66,12 @@ Item {
             : language === "es" ? es : Translations.screen(language, en) }
     readonly property int step: preview || stage === "summary" ? 2 : scan || grouped ? 1 : 0
     function size(n) { return Format.bytes(n, language) }
+    function resultPath(id) {
+        const group = groups.find(group => group.scan?.manifest_id === id.split(":")[0])
+        const entries = group ? group.scan.entries : scan?.entries
+        const entry = entries?.find(item => item.id === id)
+        return entry?.relative_path || group?.display_path || group?.path || id
+    }
     function categoryName() {
         const c = categories.find(x => x.id === category)
         return c ? tr(c.en) : ""
@@ -65,8 +79,12 @@ Item {
     function switchCategory(id) {
         if (busy || category === id) return
         category = id; focusedEntry = null; rootPath = ""; locations = []; scan = null; selected = []; preview = null; receipt = null; error = null; stage = "review"
-        groups = []; groupSelections = ({}); focusedGroup = null; showPersonalDetails = false
-        if (id === "cache" || id === "temporary") engine.call("clean.locations", {category:id}, (data, failure) => { if (failure) error = failure; else locations = data.items || [] })
+        groups = []; groupSelections = ({}); focusedGroup = null; showGroupDetails = false; llmAnalyzed = false
+        if (id === "cache" || id === "temporary" || id === "agent-history")
+            engine.call("clean.locations", {category: id}, (data, failure) => {
+                if (category !== id) return
+                if (failure) error = failure; else locations = data.items || []
+            })
         if (id === "trash") loadTrash()
     }
     function loadTrash() { engine.call("trash.list", {}, (data, failure) => { if (failure) error = failure; else { trash = data; selected = [] } }) }
@@ -82,7 +100,7 @@ Item {
 
     function setPersonalFolders(folders) {
         personalFolders = folders
-        groups = []; groupSelections = ({}); focusedGroup = null; showPersonalDetails = false
+        groups = []; groupSelections = ({}); focusedGroup = null; showGroupDetails = false
         scan = null; selected = []; receipt = null; preview = null; error = null; stage = "review"
     }
 
@@ -107,19 +125,25 @@ Item {
     function analyzeGroups() {
         if (busy || !supportsGroups || (category === "personal" && !personalFolders.length))
             return
-        showPersonalDetails = false
+        showGroupDetails = false
         busy = true; cancelling = false; progress = ({}); groups = []; focusedGroup = null
         groupProgress = []; started = Date.now()
         groupSelections = ({}); scan = null; error = null; preview = null; receipt = null; stage = "review"
         busyState(true, tr("Analyzing files"))
-        engine.call("clean.groups.scan", category === "personal" ? {category, roots: personalFolders} : {category}, (data, failure) => {
+        const input = {category}
+        if (category === "personal")
+            input.roots = personalFolders
+        else if (llmHistory)
+            input.log_files = logFiles
+        engine.call("clean.groups.scan", input, (data, failure) => {
             busy = false; cancelling = false; busyState(false, "")
             if (failure) {
                 error = failure
                 return
             }
             groups = data.groups || []
-            const first = groups.find(group => !!group.scan?.manifest_id)
+            llmAnalyzed = llmHistory
+            const first = groups.find(group => !!group.scan?.manifest_id) || (llmHistory ? groups[0] : null)
             if (first)
                 focusGroup(first)
         }, data => { updateProgress(data) })
@@ -127,9 +151,11 @@ Item {
 
     function focusGroup(group) {
         focusedGroup = group
-        scan = group.scan
+        scan = group.scan || null
         focusedEntry = scan?.entries?.[0] || null
     }
+
+    TextEdit { id: clipboard; visible: false }
 
     function selectionFor(group) {
         return groupSelections[group?.scan?.manifest_id] || {all: false, selected_ids: [], excluded_ids: []}
@@ -137,7 +163,7 @@ Item {
 
     function setGroup(group, selectedNow) {
         const manifest = group?.scan?.manifest_id
-        if (!manifest)
+        if (!manifest || ((agentHistory || llmHistory) && selectedNow && !group.scan.totals.files))
             return
         const next = Object.assign({}, groupSelections)
         if (selectedNow)
@@ -253,7 +279,8 @@ Item {
     function apply() {
         if (!preview || busy) return
         const p = preview
-        busy = true; progress = ({}); error = null; busyState(true, tr("Moving to Trash"))
+        busy = true; progress = ({}); error = null
+        busyState(true, tr(agentHistory ? "Clearing agent history" : "Moving to Trash"))
         const operation = p.previews ? "clean.groups.apply" : "clean.apply"
         const payload = p.previews ? {previews: p.previews.filter(item => !item.error), confirmed: true}
             : {manifest_id: p.manifest_id, revision: p.revision, selected_ids: p.selected_ids,
@@ -282,6 +309,17 @@ Item {
             }
         }
     }
+    FileDialog {
+        id: logDialog
+        title: page.tr("Choose server log files")
+        fileMode: FileDialog.OpenFiles
+        nameFilters: [page.tr("Log files") + " (*.log *.log.* *.jsonl *.out *.err *.txt *.json history)"]
+        onAccepted: {
+            const paths = Array.from(selectedFiles, url => decodeURIComponent(String(url).replace(/^file:\/\//, "")))
+            page.logFiles = Array.from(new Set(page.logFiles.concat(paths)))
+            page.analyzeGroups()
+        }
+    }
     Dialog {
         id: emptyConfirm; parent: Overlay.overlay; anchors.centerIn: parent; modal: true; width: Math.min(560, parent ? parent.width - 32 : 560)
         background: Rectangle { color: page.theme.surface; border.color: page.theme.danger }
@@ -298,14 +336,25 @@ Item {
         anchors.centerIn: parent
         modal: true
         width: Math.min(560, parent ? parent.width - 32 : 560)
-        title: page.preview?.unavailable_count > 0 ? page.tr("Some items cannot be moved to Trash")
+        title: page.agentHistory ? page.tr("Confirm agent history cleanup")
+            : page.preview?.unavailable_count > 0 ? page.tr("Some items cannot be moved to Trash")
             : page.tr("Confirm move to Trash")
         background: Rectangle { color: page.theme.surface; border.color: page.theme.border }
         header: Caption { theme: page.theme; text: confirm.title; font.bold: true; font.pixelSize: 17; padding: 18 }
         contentItem: ColumnLayout {
             spacing: 14
-            Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.tr("Review your selection before continuing. Files will be moved to Trash where available.") }
-            Caption { theme: page.theme; font.bold: true; text: (page.preview?.items || 0) + page.tr(" files · ") + page.size(page.preview?.estimate_bytes) }
+            Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.tr(page.llmHistory
+                ? "Close the servers or chat clients using the selected files before moving them to Trash."
+                : page.agentHistory
+                ? "Close the selected agents before clearing their history. Selected files go to Trash where available."
+                : "Review your selection before continuing. Files will be moved to Trash where available.") }
+            Caption { theme: page.theme; font.bold: true; text: (page.preview?.items || 0) + page.tr(page.agentHistory ? " items · " : " files · ") + page.size(page.preview?.estimate_bytes) }
+            Caption {
+                theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap
+                visible: (page.preview?.permanent_count || 0) > 0
+                color: page.theme.warning
+                text: page.tr("History in the selected databases will be permanently deleted.")
+            }
             Rectangle {
                 visible: page.preview?.unavailable_count > 0
                 color: page.theme.raised
@@ -334,8 +383,10 @@ Item {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 CleanButton { theme: page.theme; text: page.tr("Cancel"); onClicked: { confirm.close(); page.preview = null } }
-                CleanButton { theme: page.theme; primary: true; text: (page.preview?.unavailable_count > 0 ? page.tr("Continue with ") : page.tr("Move to Trash") + " · ")
-                    + (page.preview?.available_count ?? page.preview?.items ?? 0);
+                CleanButton { theme: page.theme; primary: true; destructive: (page.preview?.permanent_count || 0) > 0
+                    text: page.agentHistory ? page.tr("Clear selected history")
+                        : (page.preview?.unavailable_count > 0 ? page.tr("Continue with ") : page.tr("Move to Trash") + " · ")
+                            + (page.preview?.available_count ?? page.preview?.items ?? 0)
                     enabled: (page.preview?.available_count ?? page.preview?.items ?? 0) > 0
                     onClicked: { confirm.close(); page.apply() } }
             }
@@ -434,7 +485,7 @@ Item {
         }
         ScrollView {
             id: content
-            visible: !page.compactPersonalDetails
+            visible: !page.compactGroupDetails
             Layout.fillWidth: true; Layout.fillHeight: true; clip: true; contentWidth: availableWidth
             ColumnLayout {
                 width: content.availableWidth; spacing: 14
@@ -451,6 +502,45 @@ Item {
                     Rectangle {
                         visible: page.error !== null; Layout.fillWidth: true; implicitHeight: errorText.implicitHeight + 20; color: page.theme.surface; border.color: page.theme.danger
                         Caption { id: errorText; theme: page.theme; anchors.fill: parent; anchors.margins: 10; wrapMode: Text.Wrap; text: page.tr("The operation could not be completed: ") + (page.error?.detail || page.error?.code || "") }
+                    }
+                    ColumnLayout {
+                        visible: page.llmHistory && page.stage !== "summary"
+                        Layout.fillWidth: true
+                        spacing: 8
+                        RowLayout {
+                            Layout.fillWidth: true
+                            CleanButton {
+                                theme: page.theme; primary: !page.grouped; enabled: !page.busy; visible: !page.grouped
+                                objectName: "find-local-servers"
+                                text: page.tr("Find local servers")
+                                onClicked: page.analyzeGroups()
+                            }
+                            CleanButton {
+                                theme: page.theme; enabled: !page.busy
+                                text: page.tr("Add log files…")
+                                onClicked: logDialog.open()
+                            }
+                        }
+                        Repeater {
+                            model: page.llmHistory ? page.logFiles : []
+                            delegate: RowLayout {
+                                required property string modelData
+                                Layout.fillWidth: true
+                                Caption { theme: page.theme; Layout.fillWidth: true; elide: Text.ElideMiddle; text: parent.modelData }
+                                CleanButton {
+                                    theme: page.theme; enabled: !page.busy; text: page.tr("Remove")
+                                    onClicked: {
+                                        page.logFiles = page.logFiles.filter(path => path !== parent.modelData)
+                                        page.analyzeGroups()
+                                    }
+                                }
+                            }
+                        }
+                        Caption {
+                            theme: page.theme; muted: true; Layout.fillWidth: true; wrapMode: Text.Wrap
+                            visible: page.llmAnalyzed && !page.grouped && !page.busy
+                            text: page.tr("No supported local servers or log files found.")
+                        }
                     }
                     ColumnLayout {
                         visible: page.category === "personal" && page.stage !== "summary"
@@ -476,19 +566,23 @@ Item {
                     }
                     ColumnLayout {
                         visible: page.category !== "trash" && page.stage !== "summary" && !page.grouped; Layout.fillWidth: true; spacing: 12
-                        Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.category === "development" ? page.tr("Choose a target or node_modules artifact folder inside a project.") : page.category === "personal" ? page.tr("Add the folders to scan, then select the files you want to move to Trash.") : page.tr("Choose a recognized location to analyze its files.") }
+                        Caption { theme: page.theme; visible: !page.llmHistory; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.category === "development" ? page.tr("Choose a target or node_modules artifact folder inside a project.") : page.category === "personal" ? page.tr("Add the folders to scan, then select the files you want to move to Trash.") : page.agentHistory ? page.tr("Find local chats and saved context from OpenCode, Codex, Claude Code, Pi, and Gemini CLI.") : page.tr("Choose a recognized location to analyze its files.") }
                         RowLayout {
-                            Layout.fillWidth: true
+                            Layout.fillWidth: true; visible: !page.llmHistory
                             Caption { theme: page.theme; visible: page.category !== "personal"; Layout.fillWidth: true; elide: Text.ElideMiddle; text: page.rootPath || page.tr("No folder selected"); muted: !page.rootPath }
                             CleanButton { theme: page.theme; visible: page.category === "development"; enabled: !page.busy; text: page.tr("Choose folder…"); onClicked: folderDialog.open() }
                             CleanButton { theme: page.theme; primary: true; enabled: !page.busy && (page.category === "personal" ? page.personalFolders.length > 0
                                 : page.supportsGroups ? page.locations.length > 0 : !!page.rootPath); text: page.tr("Analyze"); onClicked: page.supportsGroups ? page.analyzeGroups() : page.analyze() }
                         }
                         Repeater {
-                            model: page.locations
+                            model: page.agentHistory ? [] : page.locations
                             delegate: CleanButton { required property var modelData; theme: page.theme; Layout.fillWidth: true; enabled: !page.busy; text: modelData.name + "  ·  " + modelData.path; onClicked: { page.rootPath = modelData.path; page.scan = null; page.selected = [] } }
                         }
-                        Caption { theme: page.theme; visible: (page.category === "cache" || page.category === "temporary") && page.locations.length === 0; muted: true; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.tr("No recognized locations available.") }
+                        Repeater {
+                            model: page.agentHistory ? page.locations : []
+                            delegate: Caption { required property var modelData; theme: page.theme; Layout.fillWidth: true; elide: Text.ElideMiddle; text: modelData.name + "  ·  " + modelData.path }
+                        }
+                        Caption { theme: page.theme; visible: page.supportsGroups && !page.llmHistory && page.category !== "personal" && page.locations.length === 0; muted: true; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.tr("No recognized locations available.") }
                         ColumnLayout {
                             visible: page.busy
                             Layout.fillWidth: true
@@ -613,15 +707,18 @@ Item {
                         Caption {
                             theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap
                             muted: true
-                            text: page.tr("Select groups or review individual files in the detail panel.")
+                            text: page.tr(page.canCleanGroups
+                                ? "Select groups or review individual files in the detail panel."
+                                : "Open a server to see where its logs are stored.")
                         }
                         RowLayout {
                             Layout.fillWidth: true
                             CleanButton {
                                 theme: page.theme; text: page.tr("Select all")
+                                visible: page.canCleanGroups
                                 onClicked: { for (const group of page.groups) page.setGroup(group, true) }
                             }
-                            CleanButton { theme: page.theme; text: page.tr("None"); onClicked: page.groupSelections = ({}) }
+                            CleanButton { theme: page.theme; visible: page.canCleanGroups; text: page.tr("None"); onClicked: page.groupSelections = ({}) }
                             Item { Layout.fillWidth: true }
                             Caption { theme: page.theme; muted: true; text: page.groups.length + page.tr(" groups") }
                         }
@@ -641,16 +738,20 @@ Item {
                                 delegate: Rectangle {
                                     id: groupRow
                                     required property var modelData
+                                    readonly property string issue: modelData.error
+                                        || ((page.agentHistory || page.llmHistory) ? modelData.scan?.partial_reasons?.[0] || "" : "")
                                     Layout.fillWidth: true
-                                    implicitHeight: 48
-                                    color: page.focusedGroup?.scan?.manifest_id === modelData.scan?.manifest_id && modelData.scan
+                                    implicitHeight: modelData.note || (page.llmHistory && issue) ? 62 : 48
+                                    color: page.focusedGroup === modelData
                                         ? page.theme.selected : "transparent"
                                     border.color: color === page.theme.selected ? page.theme.accent : "transparent"
                                     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: page.theme.border }
                                     RowLayout {
                                         anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                                        Item { visible: !!groupRow.modelData.note; Layout.preferredWidth: 31 }
                                         CleanCheck {
                                             theme: page.theme
+                                            visible: !groupRow.modelData.note
                                             Layout.preferredWidth: 31
                                             checkState: {
                                                 const choice = page.selectionFor(groupRow.modelData)
@@ -659,6 +760,7 @@ Item {
                                                 return choice.selected_ids.length ? Qt.PartiallyChecked : Qt.Unchecked
                                             }
                                             enabled: !page.busy && !!groupRow.modelData.scan
+                                                && (!(page.agentHistory || page.llmHistory) || groupRow.modelData.scan.totals.files > 0)
                                             nextCheckState: () => checkState === Qt.Checked ? Qt.Unchecked : Qt.Checked
                                             onClicked: {
                                                 const choice = page.selectionFor(groupRow.modelData)
@@ -669,21 +771,36 @@ Item {
                                         }
                                         AbstractButton {
                                             id: appGroup
+                                            objectName: "open-cleanup-group-" + groupRow.modelData.name
                                             Layout.fillWidth: true; Layout.fillHeight: true
-                                            enabled: !!groupRow.modelData.scan
+                                            hoverEnabled: true
+                                            enabled: !!groupRow.modelData.scan || !!groupRow.modelData.note
                                             onClicked: {
                                                 page.focusGroup(groupRow.modelData)
-                                                if (page.category === "personal")
-                                                    page.showPersonalDetails = true
+                                                if (page.category === "personal" || page.agentHistory || page.llmHistory)
+                                                    page.showGroupDetails = true
                                             }
                                             Accessible.name: groupRow.modelData.name
                                             contentItem: ColumnLayout {
                                                 spacing: 2
-                                                Caption { theme: page.theme; text: groupRow.modelData.name; Layout.fillWidth: true; elide: Text.ElideRight }
-                                                Caption { theme: page.theme; text: groupRow.modelData.error ? Translations.error(page.language, groupRow.modelData.error) : groupRow.modelData.path; Layout.fillWidth: true; elide: Text.ElideMiddle; muted: true; font.pixelSize: 11 }
+                                                Caption { theme: page.theme; text: groupRow.modelData.note || page.llmHistory ? page.tr(groupRow.modelData.name) : groupRow.modelData.name; Layout.fillWidth: true; elide: Text.ElideRight }
+                                                Caption {
+                                                    theme: page.theme
+                                                    text: groupRow.issue && !page.llmHistory
+                                                        ? Translations.error(page.language, groupRow.issue)
+                                                        : groupRow.modelData.display_path || groupRow.modelData.path
+                                                    Layout.fillWidth: true; elide: Text.ElideMiddle; muted: true; font.pixelSize: 11
+                                                }
+                                                Caption {
+                                                    theme: page.theme; muted: true; font.pixelSize: 11
+                                                    readonly property string reason: groupRow.modelData.note || (page.llmHistory ? groupRow.issue : "")
+                                                    visible: !!reason
+                                                    Layout.fillWidth: true; elide: Text.ElideRight
+                                                    text: reason ? Translations.error(page.language, reason) : ""
+                                                }
                                             }
                                         }
-                                        Caption { theme: page.theme; text: page.tr(groupRow.modelData.rule?.label || (page.category === "cache" ? "Regenerable cache" : "Age rule")); Layout.preferredWidth: 138; visible: page.width >= 1140 && page.category !== "personal"; elide: Text.ElideRight; muted: true; font.pixelSize: 11 }
+                                        Caption { theme: page.theme; text: page.tr(groupRow.modelData.rule?.label || (page.category === "cache" ? "Regenerable cache" : page.agentHistory || page.llmHistory ? "Local history" : "Age rule")); Layout.preferredWidth: 138; visible: page.width >= 1140 && page.category !== "personal" && !groupRow.modelData.note; elide: Text.ElideRight; muted: true; font.pixelSize: 11 }
                                         Caption {
                                             theme: page.theme
                                             readonly property var count: groupRow.modelData.scan?.totals?.files
@@ -699,9 +816,9 @@ Item {
                         }
                         RowLayout {
                             Layout.fillWidth: true
-                            Caption { theme: page.theme; text: page.selectedGroupCount + page.tr(" groups selected"); Layout.fillWidth: true; muted: true }
+                            Caption { theme: page.theme; text: page.canCleanGroups ? page.selectedGroupCount + page.tr(" groups selected") : page.tr("No files available to clean."); Layout.fillWidth: true; muted: true; wrapMode: Text.Wrap }
                             CleanButton { theme: page.theme; text: page.tr("Analyze again"); enabled: !page.busy; onClicked: page.analyzeGroups() }
-                            CleanButton { theme: page.theme; primary: true; objectName: "continue-group-cleanup"; text: page.tr("Continue to clean"); enabled: page.cleanupGroups.length > 0 && !page.busy; onClicked: page.prepareGroups() }
+                            CleanButton { theme: page.theme; primary: true; visible: page.canCleanGroups; objectName: "continue-group-cleanup"; text: page.tr("Continue to clean"); enabled: page.cleanupGroups.length > 0 && !page.busy; onClicked: page.prepareGroups() }
                         }
                     }
                     ColumnLayout {
@@ -719,6 +836,7 @@ Item {
                         visible: page.stage === "summary" && page.category !== "trash"; Layout.fillWidth: true; spacing: 12
                         Caption { theme: page.theme; font.bold: true; font.pixelSize: 17; text: page.tr("Cleaning summary") }
                         Caption { theme: page.theme; text: (page.receipt?.trashed || 0) + page.tr(" moved to Trash") }
+                        Caption { theme: page.theme; visible: (page.receipt?.cleared || 0) > 0; text: (page.receipt?.cleared || 0) + page.tr(" databases cleared") }
                         Caption { theme: page.theme; text: (page.receipt?.omitted || 0) + page.tr(" skipped") }
                         Repeater {
                             model: (page.receipt?.groups || []).filter(group => !!group.error)
@@ -730,15 +848,15 @@ Item {
                                 text: Translations.error(page.language, modelData.error)
                             }
                         }
-                        Caption { theme: page.theme; muted: true; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.tr("Moved files remain in Trash; their space has not yet been reclaimed.") }
-                        Repeater { model: (page.receipt?.results || []).filter(x => x.status === "omitted"); delegate: Caption { required property var modelData; theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; text: ((page.scan?.entries || []).find(item => item.id === modelData.id)?.relative_path || modelData.id)
+                        Caption { theme: page.theme; visible: (page.receipt?.trashed || 0) > 0; muted: true; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.tr("Moved files remain in Trash; their space has not yet been reclaimed.") }
+                        Repeater { model: (page.receipt?.results || []).filter(x => x.status === "omitted"); delegate: Caption { required property var modelData; theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.resultPath(modelData.id)
                             + ": " + Translations.error(page.language, modelData.reason) } }
                         RowLayout {
                             CleanButton {
                                 theme: page.theme
-                                visible: (page.receipt?.omitted || 0) > 0
-                                text: page.tr("Retry skipped items")
-                                onClicked: page.retryOmitted()
+                                visible: (page.receipt?.omitted || 0) > 0 || ((page.agentHistory || page.llmHistory) && page.receipt?.partial === true)
+                                text: page.tr(page.agentHistory ? "Analyze again" : "Retry skipped items")
+                                onClicked: page.agentHistory ? page.analyzeGroups() : page.retryOmitted()
                             }
                             CleanButton {
                                 theme: page.theme
@@ -752,19 +870,49 @@ Item {
             }
         }
         Rectangle {
-            visible: (page.width >= 1000 || page.compactPersonalDetails) && page.scan !== null && page.category !== "trash" && page.stage !== "summary"
-            Layout.preferredWidth: 330; Layout.fillWidth: page.compactPersonalDetails; Layout.fillHeight: true; color: page.theme.surface
+            visible: (page.width >= 1000 || page.compactGroupDetails) && (page.scan !== null || page.serverDetails) && page.category !== "trash" && page.stage !== "summary"
+            Layout.preferredWidth: 330; Layout.fillWidth: page.compactGroupDetails; Layout.fillHeight: true; color: page.theme.surface
             Rectangle { anchors.left: parent.left; width: 1; height: parent.height; color: page.theme.border }
             ColumnLayout {
                 anchors.fill: parent; anchors.margins: 18; spacing: 10
-                CleanButton { theme: page.theme; visible: page.compactPersonalDetails; text: page.tr("Back to folders"); onClicked: page.showPersonalDetails = false }
-                Caption { theme: page.theme; text: page.grouped ? page.tr("GROUP PREVIEW") : page.tr("FILE PREVIEW"); muted: true; font.bold: true; font.pixelSize: 11 }
+                CleanButton { theme: page.theme; visible: page.compactGroupDetails; text: page.tr(page.agentHistory || page.llmHistory ? "Back to groups" : "Back to folders"); onClicked: page.showGroupDetails = false }
+                Caption { theme: page.theme; visible: !page.serverDetails; text: page.grouped ? page.tr("GROUP PREVIEW") : page.tr("FILE PREVIEW"); muted: true; font.bold: true; font.pixelSize: 11 }
                 Caption { theme: page.theme; Layout.fillWidth: true; font.bold: true; font.pixelSize: 16; wrapMode: Text.Wrap; text: page.focusedGroup?.name || page.focusedEntry?.relative_path || page.tr("Review your selection") }
-                Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.focusedGroup?.path || page.focusedEntry?.path || page.tr("Select a file to see its details.") }
+                Caption { theme: page.theme; visible: !page.serverDetails || !!page.focusedGroup?.path; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.focusedGroup?.display_path || page.focusedGroup?.path || page.focusedEntry?.path || page.tr("Select a file to see its details.") }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: page.theme.border }
+                ColumnLayout {
+                    visible: page.serverDetails
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Caption {
+                        theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap
+                        objectName: "server-log-details"
+                        text: page.focusedGroup?.note === "server_log_journal"
+                            ? page.tr("Systemd stores logs from multiple services in the same journal. Journal cleanup removes whole files.")
+                            : page.focusedGroup?.note ? Translations.error(page.language, page.focusedGroup.note) : ""
+                    }
+                    CleanButton {
+                        theme: page.theme
+                        visible: page.focusedGroup?.note === "server_log_journal" || page.focusedGroup?.note === "server_log_container"
+                        text: page.tr("Copy log command")
+                        onClicked: {
+                            clipboard.text = page.focusedGroup.path
+                            clipboard.selectAll()
+                            clipboard.copy()
+                        }
+                    }
+                    CleanButton {
+                        theme: page.theme
+                        visible: page.focusedGroup?.note === "server_log_journal" || page.focusedGroup?.note === "server_no_logs"
+                        text: page.tr("Open agent history")
+                        onClicked: page.switchCategory("agent-history")
+                    }
+                }
                 Caption { theme: page.theme; visible: !!page.focusedEntry && !page.grouped; text: page.tr("Size  ") + page.size(page.focusedEntry?.logical_bytes) }
                 Caption { theme: page.theme; visible: !!page.focusedEntry && !page.grouped; text: page.tr("Modified  ") + Format.at(page.focusedEntry?.modified_unix, page.language) }
-                Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.tr("Destination: Trash. Files are checked again before moving.") }
+                Caption { theme: page.theme; visible: !page.serverDetails; Layout.fillWidth: true; wrapMode: Text.Wrap; muted: true; text: page.tr(page.agentHistory
+                    ? "Files go to Trash. Database history is deleted permanently."
+                    : "Destination: Trash. Files are checked again before moving.") }
                 Caption {
                     visible: page.grouped && page.scan?.totals?.files === 0
                     theme: page.theme
@@ -774,7 +922,7 @@ Item {
                     text: page.tr("No files found.")
                 }
                 ListView {
-                    visible: page.grouped
+                    visible: page.grouped && !page.serverDetails
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -786,7 +934,7 @@ Item {
                         width: ListView.view.width
                         checked: page.groupSelected(page.focusedGroup, modelData.id)
                         onToggled: page.toggleGroupEntry(page.focusedGroup, modelData.id)
-                        text: modelData.relative_path
+                        text: modelData.relative_path + (modelData.kind === "agent-database" ? " · " + page.tr("Delete database history") : "")
                         font.family: page.theme.font
                         palette.windowText: page.theme.text
                         contentItem: Caption {
@@ -802,7 +950,7 @@ Item {
                     visible: page.grouped && page.scan?.next_cursor != null
                     theme: page.theme; text: page.tr("Show more"); enabled: !page.busy; onClicked: page.more()
                 }
-                Item { Layout.fillHeight: true; visible: !page.grouped }
+                Item { Layout.fillHeight: true; visible: !page.grouped || page.serverDetails }
                 Caption { theme: page.theme; muted: true; visible: !page.grouped; text: page.selected.length + page.tr(" selected") }
             }
         }

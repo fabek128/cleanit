@@ -1,4 +1,4 @@
-use crate::{cleaning, explore, groups, inventory, rules, schedule, trash, work};
+use crate::{cleaning, explore, groups, inventory, rules, schedule, service, trash, work};
 use serde_json::{json, Value};
 use std::io::{self, Read};
 use std::process::ExitCode;
@@ -37,6 +37,7 @@ pub(crate) fn dispatch(operation: &str, input: &Value) -> Result<Value, String> 
         .or_else(|| rules::dispatch(operation, input))
         .or_else(|| trash::dispatch(operation, input))
         .or_else(|| schedule::dispatch(operation, input))
+        .or_else(|| service::dispatch(operation, input))
         .or_else(|| explore::dispatch(operation, input))
         .unwrap_or_else(|| Err("unknown-operation".into()))
 }

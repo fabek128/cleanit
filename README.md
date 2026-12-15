@@ -9,7 +9,7 @@ Cleanit is a native maintenance application for Omarchy. It uses Rust to inspect
 | Section | Features |
 | --- | --- |
 | Storage | Charts of storage use (pie, bars, disks and partitions, treemap) with a detailed list of devices, partitions, and mounts. A folder explorer analyzes any folder or volume once and then lets you browse it at any depth: a map of the current folder with its largest subfolders nested inside, a summary with size, counts and file types, and the list of folders and files with their sizes. |
-| Cleaning | Review temporary files, recognized caches, personal files, development artifacts, and items in the Trash. |
+| Cleaning | Review temporary files, agent history, local LLM logs, recognized caches, personal files, development artifacts, and items in the Trash. |
 | Scheduling | Scheduled scans, folder cleanup rules, simulations, history, and notification preferences. |
 
 ### Folder explorer
@@ -33,7 +33,9 @@ CLEANIT_BIN="$PWD/target/release/cleanit" quickshell -p "$PWD/quickshell/shell.q
 
 If you omit `CLEANIT_BIN`, the window looks for `cleanit` on your `PATH`. To verify that the interface loads without a desktop session, launch Quickshell with `QT_QPA_PLATFORM=offscreen` and `QT_QUICK_BACKEND=software`, and point the XDG directories to a temporary location. In the window, press **1**, **2**, or **3** to switch sections. Press **F5** to refresh Storage, or to analyze the explored folder again. In the explorer, Backspace goes up a level and Esc returns to the folder summary.
 
-While Cleanit is running, a trash-can icon appears in the system tray on desktops that support StatusNotifierItem. Click it to show or hide the window, or right-click it for a menu with **Show or hide Cleanit** and **Quit Cleanit**. Closing the window only hides it: Cleanit keeps running in the background, and the tray menu is the only way to quit. If no tray is available, closing the window quits Cleanit so it never runs without a way to reach it.
+While Cleanit is running, a trash-can icon appears in the system tray on desktops that support StatusNotifierItem. Click it to show or hide the window, or right-click it for **Show or hide Cleanit** and **Quit Cleanit**. In standalone mode, closing the window hides it when there is a tray icon and quits otherwise.
+
+Open **Cleanit → Cleanit service** and check **Run Cleanit as a service** to install and start `cleanit.service` in your systemd user session. The service starts at login and keeps the tray icon available after the window closes. Clear the checkbox to stop it and disable startup at login. Scheduled task timers run independently. Use `systemctl --user status cleanit.service` to check the unit from a terminal.
 
 To reopen a hidden window from a launcher, call the running instance first and start Cleanit only if none is running:
 
@@ -54,6 +56,9 @@ To add a language, register its code and name in `quickshell/translations.js`, a
 
 - Scans run on demand. Personal Files starts with your configured Documents, Pictures, Videos, and Downloads folders when available. You can add or remove folders before scanning. Overlapping selections are scanned once. Review the results before confirming which items to move to the Trash.
 - The temporary file and cache categories show the locations the engine supports. You can select an entire group or exclude individual items. For development artifacts, choose a `target` or `node_modules` directory in a project with the corresponding project file.
+- **Temporary files** also finds supported OpenCode, Codex, and Claude Code caches and logs. The existing age rule applies.
+- **Agent history** scans local chats and saved context from OpenCode, Codex, Claude Code, Pi, and Gemini CLI. You can select everything or review each group. Close the agents before cleaning their history. Files go to the Trash. Selected database history is deleted permanently after confirmation, using `sqlite3` for database access and the `opencode` command for OpenCode session deletion.
+- **LLM servers** finds known local installations and services, including llama-server, Ollama, LM Studio, vLLM, SGLang, LocalAI, Open WebUI, llama-swap, LiteLLM, Text Generation Inference, and KoboldCpp. It checks standard log directories and running servers' configured log files and redirects. You can also add log files from another server. Supported files include Ollama's local CLI history and LM Studio conversation files. Selected files you own go to the Trash after confirmation. Shared journals, container-managed logs, and application chat databases appear for reference when detected.
 - Permanently deleting selected items from the user's Trash requires a separate confirmation. When moving files to the Trash, Cleanit looks for a safe destination on the same volume and skips items on volumes without one.
 - Scheduling is disabled by default. Create a task, preview it in a simulation, and activate the revision you reviewed. For automatic cleanup, choose a folder and set a minimum age and any exclusions. The rule moves eligible files you own to Trash, including personal files in that folder. Each scheduled scan or cleanup rule can send a desktop notification when it starts, when the result is ready, or both. These preferences also apply to **Run now**. You can run an inactive folder rule once after simulating and confirming it. Timers are stored as Cleanit systemd user units.
 

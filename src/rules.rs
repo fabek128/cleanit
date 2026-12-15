@@ -1,21 +1,11 @@
+use crate::agents;
 use serde_json::{json, Value};
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-fn cache_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".cache"))
-        })
-}
-
 fn cache_roots() -> Vec<(String, PathBuf)> {
-    let Some(cache) = cache_home() else {
+    let Some(cache) = agents::cache_home() else {
         return Vec::new();
     };
     let mut roots: Vec<_> = [
@@ -64,9 +54,10 @@ fn temporary_roots() -> Vec<(String, PathBuf)> {
         ("/tmp".into(), PathBuf::from("/tmp")),
         ("/var/tmp".into(), PathBuf::from("/var/tmp")),
     ];
-    if let Some(cache) = cache_home() {
+    if let Some(cache) = agents::cache_home() {
         roots.push(("Cleanit".into(), cache.join("cleanit/tmp")));
     }
+    roots.extend(agents::temporary_roots());
     roots
 }
 
@@ -74,6 +65,10 @@ fn discovered(category: &str) -> Vec<(String, PathBuf)> {
     match category {
         "cache" => cache_roots(),
         "temporary" => temporary_roots(),
+        "agent-history" => agents::history_roots()
+            .into_iter()
+            .map(|(history, path)| (history.name().into(), path))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -84,9 +79,15 @@ fn is_same_directory(expected: &Path, actual: &Path) -> bool {
         && fs::canonicalize(expected).is_ok_and(|path| path == actual && path == expected)
 }
 
+pub(crate) fn history(root: &Path) -> Option<agents::History> {
+    agents::history_roots()
+        .into_iter()
+        .find_map(|(history, path)| (path == root).then_some(history))
+}
+
 pub(crate) fn allows_root(category: &str, root: &Path) -> bool {
     match category {
-        "analysis" | "personal" | "folder-rule" => true,
+        "analysis" | "personal" | "folder-rule" | "llm-history" => true,
         "development" => root.parent().is_some_and(|project| {
             let marker = match root.file_name().and_then(|name| name.to_str()) {
                 Some("target") => "Cargo.toml",
@@ -95,7 +96,7 @@ pub(crate) fn allows_root(category: &str, root: &Path) -> bool {
             };
             fs::symlink_metadata(project.join(marker)).is_ok_and(|metadata| metadata.is_file())
         }),
-        "cache" | "temporary" => discovered(category)
+        "cache" | "temporary" | "agent-history" => discovered(category)
             .iter()
             .any(|(_, expected)| is_same_directory(expected, root)),
         _ => false,
@@ -103,6 +104,9 @@ pub(crate) fn allows_root(category: &str, root: &Path) -> bool {
 }
 
 pub(crate) fn allows_file(category: &str, root: &Path, path: &Path, metadata: &Metadata) -> bool {
+    if category == "llm-history" {
+        return crate::llm::allows_file(root, path, metadata);
+    }
     if !matches!(category, "temporary" | "folder-rule") {
         return true;
     }
@@ -122,6 +126,9 @@ pub(crate) fn allows_file(category: &str, root: &Path, path: &Path, metadata: &M
     if category == "folder-rule" {
         return true;
     }
+    if !agents::temporary_file_allowed(root, path) {
+        return false;
+    }
     let days = if root == Path::new("/var/tmp") { 30 } else { 7 };
     metadata
         .modified()
@@ -137,7 +144,7 @@ pub(crate) fn dispatch(op: &str, input: &Value) -> Option<Result<Value, String>>
     let category = input["category"].as_str().unwrap_or("");
     let items: Vec<_> = discovered(category)
         .into_iter()
-        .filter(|(_, path)| is_same_directory(path, path))
+        .filter(|(_, path)| path.to_str().is_some() && is_same_directory(path, path))
         .map(|(name, path)| json!({ "name": name, "path": path }))
         .collect();
     Some(Ok(json!({ "items": items })))

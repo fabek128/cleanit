@@ -1,7 +1,9 @@
 use serde_json::{json, Value};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,9 +32,23 @@ impl Sandbox {
     }
 
     fn call(&self, operation: &str, payload: Value) -> Value {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            std::iter::once(self.0.join("bin")).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_cleanit"))
             .args(["api", operation, &payload.to_string()])
+            .env_remove("CODEX_HOME")
+            .env_remove("CODEX_SQLITE_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("OPENCODE_DB")
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("GEMINI_CLI_HOME")
+            .env_remove("LLAMA_ARG_LOG_FILE")
             .env("HOME", self.0.join("home"))
+            .env("PATH", path)
             .env("XDG_RUNTIME_DIR", self.0.join("runtime"))
             .env("XDG_DATA_HOME", self.0.join("data"))
             .env("XDG_CACHE_HOME", self.0.join("cache"))
@@ -53,6 +69,304 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn llm_history_detects_ollama_and_a_running_llama_server_and_skips_its_open_log() {
+    let sandbox = Sandbox::new();
+    let ollama = sandbox.0.join("home/.ollama");
+    fs::create_dir_all(ollama.join("models")).unwrap();
+    fs::write(ollama.join("history"), "generated prompt history").unwrap();
+    let model = ollama.join("models/weights.gguf");
+    fs::write(&model, "fixture").unwrap();
+    let database = sandbox.0.join("home/.open-webui/webui.db");
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    fs::write(&database, "stand-in for the chat database").unwrap();
+    let running_log = sandbox.0.join("files/requests.log");
+    let manual_log = sandbox.0.join("files/another-server.jsonl");
+    fs::write(&manual_log, "{}").unwrap();
+    let service_log = sandbox.0.join("files/daemon.log");
+    fs::write(&service_log, "fixture").unwrap();
+    fs::write(
+        sandbox.0.join("config/llama-server.service"),
+        format!(
+            "[Service]\nStandardOutput=append:{}\n",
+            service_log.display()
+        ),
+    )
+    .unwrap();
+    let bin = sandbox.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let systemctl = bin.join("systemctl");
+    fs::write(&systemctl, r#"#!/bin/sh
+[ "$1" = "--system" ] || exit 0
+if [ "$2" = "list-unit-files" ]; then
+  printf '%s\n' 'llama-embed.service enabled enabled'
+  exit 0
+fi
+printf '%s\n' Id=ollama.service LoadState=loaded StandardOutput=journal "" \
+  Id=llama-server.service LoadState=loaded StandardOutput=append "FragmentPath=$XDG_CONFIG_HOME/llama-server.service" ""
+for unit in "$@"; do
+  if [ "$unit" = llama-embed.service ]; then
+    printf '%s\n' Id=llama-embed.service LoadState=loaded StandardOutput=journal
+  fi
+done
+"#).unwrap();
+    fs::set_permissions(systemctl, fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/true", bin.join("vllm")).unwrap();
+    let log = fs::File::create(&running_log).unwrap();
+    let mut server = Command::new("cat")
+        .arg0("llama-server")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::from(log))
+        .spawn()
+        .unwrap();
+    let scan = sandbox.call(
+        "clean.groups.scan",
+        json!({"category":"llm-history","log_files":[manual_log,model]}),
+    );
+    let groups = scan["data"]["groups"].as_array().unwrap();
+    let directory = running_log.parent().unwrap();
+    let logs = [
+        ("Ollama", ollama.as_path(), "history"),
+        ("llama-server", directory, "requests.log"),
+        ("Selected log", directory, "another-server.jsonl"),
+    ];
+    let selected_groups: Vec<_> = logs
+        .iter()
+        .map(|(name, path, file)| {
+            let group = groups
+                .iter()
+                .find(|group| {
+                    group["name"] == *name
+                        && group["path"] == json!(path)
+                        && group["scan"].is_object()
+                })
+                .unwrap_or_else(|| panic!("Missing entry {file}: {scan}"));
+            let ids: Vec<_> = group["scan"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry["relative_path"] == *file)
+                .map(|entry| &entry["id"])
+                .collect();
+            assert_eq!(ids.len(), 1, "{group}");
+            json!({"manifest_id":group["scan"]["manifest_id"],"selected_ids":ids})
+        })
+        .collect();
+    assert!(groups
+        .iter()
+        .any(|group| group["note"] == "server_chat_database"
+            && group["path"] == json!(database)
+            && group["scan"].is_null()));
+    assert!(groups
+        .iter()
+        .any(|group| group["note"] == "server_log_invalid"
+            && group["path"] == json!(model)
+            && group["scan"].is_null()));
+    assert!(groups.iter().any(|group| group["name"] == "Ollama"
+        && group["note"] == "server_log_journal"
+        && group["scan"].is_null()));
+    assert!(groups.iter().any(|group| group["name"] == "llama-server"
+        && group["path"] == "journalctl -u llama-embed.service"
+        && group["note"] == "server_log_journal"));
+    assert!(groups
+        .iter()
+        .any(|group| group["name"] == "vLLM" && group["note"] == "server_no_logs"));
+    assert!(groups.iter().any(|group| group["name"] == "llama-server"
+        && group["scan"]["entries"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .any(|entry| entry["path"] == json!(service_log))
+        })));
+    let denied = sandbox.call(
+        "clean.scan",
+        json!({"category":"llm-history","root":directory}),
+    );
+    assert_eq!(denied["error"]["detail"], "root_not_allowed");
+    let preview = sandbox.call("clean.groups.preview", json!({"groups":selected_groups}));
+    assert_eq!(preview["data"]["totals"]["items"], 3, "{preview}");
+    let previews = &preview["data"]["previews"];
+    let applied = sandbox.call(
+        "clean.groups.apply",
+        json!({"previews":previews,"confirmed":true}),
+    );
+    drop(server.stdin.take());
+    server.wait().unwrap();
+    assert_eq!(applied["data"]["totals"]["trashed"], 2, "{applied}");
+    assert_eq!(
+        applied["data"]["groups"][1]["receipt"]["results"][0]["reason"], "server_log_open",
+        "{applied}"
+    );
+    assert!(running_log.is_file());
+    let retried = sandbox.call(
+        "clean.groups.apply",
+        json!({"previews":previews,"confirmed":true}),
+    );
+    assert_eq!(retried["data"]["totals"]["trashed"], 1, "{retried}");
+    for path in [ollama.join("history"), running_log, manual_log] {
+        assert!(!path.exists(), "{}", path.display());
+    }
+    assert!(model.is_file());
+    assert!(database.is_file());
+    assert!(service_log.is_file());
+}
+
+#[test]
+fn agent_temporaries_discover_each_application_and_keep_the_age_rule() {
+    let sandbox = Sandbox::new();
+    let locations = [
+        ("OpenCode", "cache/opencode"),
+        ("Codex", "home/.codex/tmp"),
+        ("Claude Code", "home/.claude/cache"),
+    ];
+    for (_, relative) in locations {
+        let root = sandbox.0.join(relative);
+        fs::create_dir_all(&root).unwrap();
+        let old = fs::File::create(root.join("old.log")).unwrap();
+        old.set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH))
+            .unwrap();
+        fs::write(root.join("recent.log"), "recent").unwrap();
+    }
+    let response = sandbox.call("clean.locations", json!({"category": "temporary"}));
+    let items = response["data"]["items"].as_array().unwrap();
+    for (name, relative) in locations {
+        let root = sandbox.0.join(relative);
+        assert!(items
+            .iter()
+            .any(|item| item["name"] == name && item["path"] == json!(root)));
+        let scan = sandbox.call("clean.scan", json!({"category":"temporary","root":root}));
+        assert_eq!(scan["data"]["totals"]["files"], 1, "{scan}");
+        assert_eq!(scan["data"]["entries"][0]["relative_path"], "old.log");
+    }
+}
+
+#[test]
+fn agent_history_moves_saved_context_and_keeps_agent_configuration() {
+    let sandbox = Sandbox::new();
+    let history = [
+        "data/opencode/storage/message/ses_test/message.json",
+        "home/.codex/archived_sessions/old.jsonl",
+        "home/.codex/history.jsonl",
+        "home/.claude/projects/project/memory/MEMORY.md",
+        "home/.claude/projects/project/session/subagents/agent.jsonl",
+        "home/.pi/agent/sessions/project/session.jsonl",
+        "home/.gemini/tmp/project/chats/session.json",
+    ];
+    let config = [
+        "data/opencode/auth.json",
+        "data/opencode/storage/project/project.json",
+        "home/.codex/config.toml",
+        "home/.claude/CLAUDE.md",
+        "home/.pi/agent/settings.json",
+        "home/.gemini/tmp/project/settings.json",
+    ];
+    for relative in history.into_iter().chain(config) {
+        let path = sandbox.0.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "fixture").unwrap();
+    }
+    std::os::unix::fs::symlink(
+        sandbox.0.join(config[3]),
+        sandbox.0.join("home/.claude/projects/project/linked.jsonl"),
+    )
+    .unwrap();
+    let scan = sandbox.call("clean.groups.scan", json!({"category":"agent-history"}));
+    let groups = scan["data"]["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 5, "{scan}");
+    let selections = groups
+        .iter()
+        .map(|group| json!({"manifest_id":group["scan"]["manifest_id"], "all":true}))
+        .collect::<Vec<_>>();
+    let plan = sandbox.call("clean.groups.preview", json!({"groups":selections}));
+    assert_eq!(plan["data"]["totals"]["items"], history.len(), "{plan}");
+    let previews = &plan["data"]["previews"];
+    let denied = sandbox.call("clean.groups.apply", json!({"previews":previews}));
+    assert_eq!(denied["error"]["detail"], "confirmation_required");
+    let result = sandbox.call(
+        "clean.groups.apply",
+        json!({"previews":previews,"confirmed":true}),
+    );
+    assert_eq!(
+        result["data"]["totals"]["trashed"],
+        history.len(),
+        "{result}"
+    );
+    for relative in history {
+        assert!(!sandbox.0.join(relative).exists(), "{relative}");
+    }
+    for relative in config {
+        assert!(sandbox.0.join(relative).is_file(), "{relative}");
+    }
+}
+
+#[test]
+fn codex_history_database_preserves_other_tables_and_rejects_stale_previews() {
+    if !Command::new("sqlite3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        return;
+    }
+    let sandbox = Sandbox::new();
+    let database = sandbox.0.join("home/.codex/state_5.sqlite");
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    let sql = |query: &str| {
+        let output = Command::new("sqlite3")
+            .env("HOME", sandbox.0.join("home"))
+            .arg(&database)
+            .arg(query)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    sql("PRAGMA journal_mode=WAL; CREATE TABLE threads(id); CREATE TABLE projects(id); INSERT INTO threads VALUES (1); INSERT INTO projects VALUES (1);");
+    let preview = || {
+        let scan = sandbox.call("clean.groups.scan", json!({"category":"agent-history"}));
+        let manifest = &scan["data"]["groups"][0]["scan"]["manifest_id"];
+        assert_eq!(
+            scan["data"]["groups"][0]["scan"]["entries"][0]["kind"], "agent-database",
+            "{scan}"
+        );
+        let plan = sandbox.call(
+            "clean.groups.preview",
+            json!({"groups":[{"manifest_id":manifest,"all":true}]}),
+        );
+        assert_eq!(plan["data"]["totals"]["permanent_count"], 1, "{plan}");
+        plan["data"]["previews"].clone()
+    };
+    let stale_plan = preview();
+    let mut trash_preview = stale_plan.clone();
+    trash_preview[0]["destination"] = json!("trash");
+    let mismatched = sandbox.call(
+        "clean.groups.apply",
+        json!({"previews":trash_preview,"confirmed":true}),
+    );
+    assert_eq!(
+        mismatched["data"]["groups"][0]["error"], "confirmation_mismatch",
+        "{mismatched}"
+    );
+    sql("INSERT INTO threads VALUES (2);");
+    let stale = sandbox.call(
+        "clean.groups.apply",
+        json!({"previews":stale_plan,"confirmed":true}),
+    );
+    assert_eq!(
+        stale["data"]["groups"][0]["receipt"]["results"][0]["reason"], "changed",
+        "{stale}"
+    );
+    assert_eq!(sql("SELECT count(*) FROM threads;"), "2\n");
+    let applied = sandbox.call(
+        "clean.groups.apply",
+        json!({"previews":preview(),"confirmed":true}),
+    );
+    assert_eq!(applied["data"]["totals"]["cleared"], 1, "{applied}");
+    assert_eq!(
+        sql("SELECT count(*) FROM threads; SELECT count(*) FROM projects;"),
+        "0\n1\n"
+    );
 }
 
 #[test]

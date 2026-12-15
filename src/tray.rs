@@ -1,12 +1,10 @@
 //! System tray icon (StatusNotifierItem) with a small DBusMenu.
 //!
-//! The process talks to the Quickshell window through stdout, one word per
-//! line: `ready` once the icon is registered with a tray host, `activate` to
-//! show or hide the window, and `quit` to exit Cleanit. Quitting from the menu
-//! is the only way to stop Cleanit while a tray host is available.
+//! The same tray item is used by the standalone window and the user service.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use zbus::blocking::{connection::Builder, fdo::DBusProxy, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Type, Value};
 
@@ -20,11 +18,28 @@ const TOGGLE_ID: i32 = 1;
 const SEPARATOR_ID: i32 = 2;
 const QUIT_ID: i32 = 3;
 
-fn send(event: &str) {
-    println!("{event}");
+pub(crate) enum Event {
+    Ready,
+    Unavailable,
+    Activate,
+    Quit,
 }
 
-struct TrayItem;
+pub(crate) fn print_event(event: Event) {
+    println!(
+        "{}",
+        match event {
+            Event::Ready => "ready",
+            Event::Unavailable => "unavailable",
+            Event::Activate => "activate",
+            Event::Quit => "quit",
+        }
+    );
+}
+
+type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
+
+struct TrayItem(EventSink);
 
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
 impl TrayItem {
@@ -64,11 +79,11 @@ impl TrayItem {
     }
 
     fn activate(&self, _x: i32, _y: i32) {
-        send("activate");
+        (self.0)(Event::Activate);
     }
 
     fn secondary_activate(&self, _x: i32, _y: i32) {
-        send("activate");
+        (self.0)(Event::Activate);
     }
 }
 
@@ -152,18 +167,20 @@ fn layout(id: i32, depth: i32, names: &[String]) -> Layout {
     }
 }
 
-fn handle_event(id: i32, event: &str) {
-    if event != "clicked" {
-        return;
-    }
-    match id {
-        TOGGLE_ID => send("activate"),
-        QUIT_ID => send("quit"),
-        _ => {}
+struct Menu(EventSink);
+
+impl Menu {
+    fn handle_event(&self, id: i32, event: &str) {
+        if event != "clicked" {
+            return;
+        }
+        match id {
+            TOGGLE_ID => (self.0)(Event::Activate),
+            QUIT_ID => (self.0)(Event::Quit),
+            _ => {}
+        }
     }
 }
-
-struct Menu;
 
 #[zbus::interface(name = "com.canonical.dbusmenu")]
 impl Menu {
@@ -218,12 +235,12 @@ impl Menu {
     }
 
     fn event(&self, id: i32, event_id: String, _data: OwnedValue, _timestamp: u32) {
-        handle_event(id, &event_id);
+        self.handle_event(id, &event_id);
     }
 
     fn event_group(&self, events: Vec<(i32, String, OwnedValue, u32)>) -> Vec<i32> {
         for (id, event_id, _, _) in &events {
-            handle_event(*id, event_id);
+            self.handle_event(*id, event_id);
         }
         Vec::new()
     }
@@ -237,10 +254,11 @@ impl Menu {
     }
 }
 
-pub(crate) fn run() -> zbus::Result<()> {
+pub(crate) fn run(report: impl Fn(Event) + Send + Sync + 'static) -> zbus::Result<()> {
+    let report: EventSink = Arc::new(report);
     let connection = Builder::session()?
-        .serve_at(ITEM_PATH, TrayItem)?
-        .serve_at(MENU_PATH, Menu)?
+        .serve_at(ITEM_PATH, TrayItem(report.clone()))?
+        .serve_at(MENU_PATH, Menu(report.clone()))?
         .build()?;
     let bus = DBusProxy::new(&connection)?;
     let changes = bus.receive_name_owner_changed_with_args(&[(0, WATCHER)])?;
@@ -248,9 +266,9 @@ pub(crate) fn run() -> zbus::Result<()> {
 
     // Subscribe before registering so a watcher restart cannot leave the item unregistered.
     let register = || match watcher.call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,)) {
-        Ok(()) => send("ready"),
+        Ok(()) => report(Event::Ready),
         Err(error) => {
-            send("unavailable");
+            report(Event::Unavailable);
             eprintln!("cleanit tray: {error}");
         }
     };
@@ -260,7 +278,7 @@ pub(crate) fn run() -> zbus::Result<()> {
             register();
         } else {
             // The tray host went away; the window must be able to quit on close again.
-            send("unavailable");
+            report(Event::Unavailable);
         }
     }
     Ok(())

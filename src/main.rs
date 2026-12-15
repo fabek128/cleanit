@@ -12,6 +12,8 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
+mod agent_database;
+mod agents;
 mod api;
 mod cleaning;
 mod cli;
@@ -19,9 +21,12 @@ mod explore;
 mod groups;
 mod i18n;
 mod inventory;
+mod llm;
 mod paths;
 mod rules;
 mod schedule;
+mod service;
+mod systemd;
 mod trash;
 mod tray;
 mod work;
@@ -86,13 +91,24 @@ fn run(args: &[String], messages: &i18n::Messages) -> Result<String, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if matches!(args.as_slice(), [arg] if arg == "tray") {
-        if let Err(error) =
-            work::exit_with_parent().and_then(|()| tray::run().map_err(|error| error.to_string()))
+        if let Err(error) = work::exit_with_parent()
+            .and_then(|()| tray::run(tray::print_event).map_err(|error| error.to_string()))
         {
             eprintln!("cleanit tray: {error}");
             return ExitCode::FAILURE;
         }
         return ExitCode::SUCCESS;
+    }
+    if let [command, shell] = args.as_slice() {
+        if command == "service-run" {
+            return match service::run(std::path::Path::new(shell)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("cleanit.service: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
     }
     if args.first().is_some_and(|arg| arg == "api") {
         return api::run(&args[1..]);

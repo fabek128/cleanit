@@ -3,6 +3,7 @@
 //! The public JSON API is intentionally small and versioned by the outer CLI.
 //! Destructive operations are always bound to a private, expiring manifest.
 
+use crate::{agent_database, rules};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
@@ -208,11 +209,17 @@ struct ScanEntry {
     links: u64,
     mode: u32,
     uid: u32,
+    database_stamp: Option<Value>,
 }
 
 impl ScanEntry {
     fn value(&self, id: &str) -> Value {
-        json!({"id":format!("{id}:{}",self.sequence),"path":String::from_utf8_lossy(&self.path),"path_bytes_hex":crate::paths::encode_bytes(&self.path),"relative_path":self.relative_path,"kind":"file","logical_bytes":self.logical.to_string(),"allocated_bytes":self.allocated.to_string(),"modified_unix":self.modified,"mtime_nsec":self.mtime_nsec,"ctime":self.ctime,"ctime_nsec":self.ctime_nsec,"device":self.device,"inode":self.inode,"links":self.links,"mode":self.mode,"uid":self.uid})
+        let mut entry = json!({"id":format!("{id}:{}",self.sequence),"path":String::from_utf8_lossy(&self.path),"path_bytes_hex":crate::paths::encode_bytes(&self.path),"relative_path":self.relative_path,"kind":"file","logical_bytes":self.logical.to_string(),"allocated_bytes":self.allocated.to_string(),"modified_unix":self.modified,"mtime_nsec":self.mtime_nsec,"ctime":self.ctime,"ctime_nsec":self.ctime_nsec,"device":self.device,"inode":self.inode,"links":self.links,"mode":self.mode,"uid":self.uid});
+        if let Some(stamp) = &self.database_stamp {
+            entry["kind"] = json!("agent-database");
+            entry["database_stamp"] = stamp.clone();
+        }
+        entry
     }
 }
 
@@ -257,7 +264,7 @@ fn write_scan_manifest(
 }
 
 fn scan(input: &Value) -> Result<Value, String> {
-    scan_with_retention(input, true, false)
+    scan_with_retention(input, true, false, None)
 }
 
 pub(crate) fn prune_group_history() -> Result<(), String> {
@@ -266,19 +273,26 @@ pub(crate) fn prune_group_history() -> Result<(), String> {
 }
 
 pub(crate) fn scan_group(input: &Value) -> Result<Value, String> {
-    scan_with_retention(input, false, false)
+    scan_with_retention(input, false, false, None)
+}
+
+pub(crate) fn scan_log_group(input: &Value, files: &[Value]) -> Result<Value, String> {
+    scan_with_retention(input, false, false, Some(files))
 }
 
 fn scan_with_retention(
     input: &Value,
     prune_history: bool,
     folder_rule: bool,
+    log_files: Option<&[Value]>,
 ) -> Result<Value, String> {
     let category = input
         .get("category")
         .and_then(Value::as_str)
         .unwrap_or("personal");
-    if category == "folder-rule" && !folder_rule {
+    if (category == "folder-rule" && !folder_rule)
+        || (category == "llm-history" && log_files.is_none())
+    {
         return Err(error("root_not_allowed"));
     }
     let requested = if input.get("root_bytes_hex").is_some() {
@@ -298,7 +312,7 @@ fn scan_with_retention(
     if !allow_external && root != requested && crate::inventory::is_external_path(&root) {
         return Err(error("external_volume_excluded"));
     }
-    if !crate::rules::allows_root(category, &root) {
+    if !rules::allows_root(category, &root) {
         return Err(error("root_not_allowed"));
     }
     let root_meta = fs::metadata(&root).map_err(|_| error("root_unavailable"))?;
@@ -306,9 +320,12 @@ fn scan_with_retention(
         return Err(error("root_not_directory"));
     }
     let uid = unsafe { libc::geteuid() };
-    if matches!(category, "personal" | "development") && root_meta.uid() != uid {
+    if matches!(category, "personal" | "development" | "agent-history") && root_meta.uid() != uid {
         return Err(error("root_not_owned"));
     }
+    let history = (category == "agent-history")
+        .then(|| rules::history(&root).ok_or("root_not_allowed"))
+        .transpose()?;
     let page_size = input
         .get("page_size")
         .and_then(Value::as_u64)
@@ -331,18 +348,26 @@ fn scan_with_retention(
             partial.insert("cancelled");
             break;
         }
-        let iter = match fs::read_dir(&dir) {
-            Ok(i) => i,
-            Err(e) => {
-                partial.insert(if e.kind() == std::io::ErrorKind::PermissionDenied {
-                    "permission_denied"
-                } else {
-                    "unreadable"
-                });
-                continue;
-            }
+        let paths: Box<dyn Iterator<Item = std::io::Result<PathBuf>>> = match log_files {
+            Some(files) => Box::new(
+                files
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|path| Ok(PathBuf::from(path))),
+            ),
+            None => match fs::read_dir(&dir) {
+                Ok(entries) => Box::new(entries.map(|entry| entry.map(|item| item.path()))),
+                Err(e) => {
+                    partial.insert(if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        "permission_denied"
+                    } else {
+                        "unreadable"
+                    });
+                    continue;
+                }
+            },
         };
-        for item in iter {
+        for item in paths {
             visited = visited.saturating_add(1);
             if files as usize >= MAX_ENTRIES {
                 partial.insert("entry_limit");
@@ -357,14 +382,13 @@ fn scan_with_retention(
                     break;
                 }
             }
-            let item = match item {
+            let path = match item {
                 Ok(i) => i,
                 Err(_) => {
                     partial.insert("unreadable");
                     continue;
                 }
             };
-            let path = item.path();
             let meta = match fs::symlink_metadata(&path) {
                 Ok(m) => m,
                 Err(_) => {
@@ -375,9 +399,27 @@ fn scan_with_retention(
             if meta.file_type().is_symlink() {
                 continue;
             }
+            let relative = path
+                .strip_prefix(&root)
+                .map_err(|_| error("outside_root"))?;
+            let database = history.and_then(|agent| agent.database(&path, relative));
+            if let Some(agent) = history {
+                if database.is_none() && !agent.allows_path(relative, meta.is_dir()) {
+                    continue;
+                }
+            }
             if meta.is_dir() {
-                if matches!(category, "personal" | "development" | "temporary" | "cache")
-                    && meta.uid() != uid
+                if log_files.is_some() {
+                    partial.insert("changed");
+                    continue;
+                }
+                if category == "temporary" && !crate::agents::temporary_file_allowed(&root, &path) {
+                    continue;
+                }
+                if matches!(
+                    category,
+                    "personal" | "development" | "temporary" | "cache" | "agent-history"
+                ) && meta.uid() != uid
                 {
                     partial.insert("other_owner");
                     continue;
@@ -394,35 +436,58 @@ fn scan_with_retention(
             if !meta.is_file() {
                 continue;
             }
-            if !crate::rules::allows_file(category, &root, &path, &meta) {
+            if !rules::allows_file(category, &root, &path, &meta) {
+                if log_files.is_some() {
+                    partial.insert("server_log_not_cleanable");
+                }
                 continue;
             }
             if matches!(
                 category,
-                "personal" | "development" | "temporary" | "cache" | "folder-rule"
+                "personal"
+                    | "development"
+                    | "temporary"
+                    | "cache"
+                    | "folder-rule"
+                    | "agent-history"
             ) && meta.uid() != uid
             {
                 partial.insert("other_owner");
                 continue;
             }
+            let database_stamp = match database {
+                Some(database) => match agent_database::inspect(&path, database) {
+                    Ok(Some(stamp)) => Some(stamp),
+                    Ok(None) => continue,
+                    Err(reason) => {
+                        partial.insert(reason);
+                        continue;
+                    }
+                },
+                None => None,
+            };
             files += 1;
-            logical = logical.saturating_add(meta.len());
-            let blocks = meta.blocks().saturating_mul(512);
+            let bytes = if database_stamp.is_some() {
+                0
+            } else {
+                meta.len()
+            };
+            logical = logical.saturating_add(bytes);
+            let blocks = if database_stamp.is_some() {
+                0
+            } else {
+                meta.blocks().saturating_mul(512)
+            };
             if allocated_inodes.insert((meta.dev(), meta.ino())) {
                 allocated = allocated.saturating_add(blocks);
             }
-            let rel = path
-                .strip_prefix(&root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .into_owned();
             let modified = meta.mtime().max(0) as u64;
             if !summary_only {
                 entries.push(ScanEntry {
                     sequence: entries.len(),
                     path: path.as_os_str().as_bytes().to_vec(),
-                    relative_path: rel,
-                    logical: meta.len(),
+                    relative_path: relative.to_string_lossy().into_owned(),
+                    logical: bytes,
                     allocated: blocks,
                     modified,
                     mtime_nsec: meta.mtime_nsec(),
@@ -433,6 +498,7 @@ fn scan_with_retention(
                     links: meta.nlink(),
                     mode: meta.mode(),
                     uid: meta.uid(),
+                    database_stamp,
                 });
             }
         }
@@ -501,6 +567,7 @@ pub(crate) fn simulate_cleanup_rule(
             &json!({"root":folder,"category":"folder-rule","page_size":MAX_PAGE}),
             true,
             true,
+            None,
         )?
     } else {
         let root = recognized_temporary_root(root)?;
@@ -833,7 +900,7 @@ pub(crate) fn group_entry_ids(id: &str) -> Result<Vec<Value>, String> {
     let manifest = load_manifest(id)?;
     if !matches!(
         manifest["category"].as_str(),
-        Some("cache" | "temporary" | "personal")
+        Some("cache" | "temporary" | "personal" | "agent-history" | "llm-history")
     ) {
         return Err(error("category_not_cleanable"));
     }
@@ -849,7 +916,7 @@ pub(crate) fn group_selection(id: &str, revision: u64) -> Result<Vec<Value>, Str
     let manifest = load_manifest(id)?;
     if !matches!(
         manifest["category"].as_str(),
-        Some("cache" | "temporary" | "personal")
+        Some("cache" | "temporary" | "personal" | "agent-history" | "llm-history")
     ) {
         return Err(error("category_not_cleanable"));
     }
@@ -902,6 +969,23 @@ fn estimated_bytes<'a>(entries: impl Iterator<Item = &'a Value>) -> u64 {
         .fold(0u64, |sum, (_, _, bytes)| sum.saturating_add(bytes))
 }
 
+fn history_database(
+    category: &str,
+    root: &Path,
+    path: &Path,
+) -> Result<Option<crate::agents::Database>, String> {
+    if category != "agent-history" {
+        return Ok(None);
+    }
+    let agent = rules::history(root).ok_or("root_not_allowed")?;
+    let relative = path.strip_prefix(root).map_err(|_| error("outside_root"))?;
+    let database = agent.database(path, relative);
+    if database.is_none() && !agent.allows_path(relative, false) {
+        return Err(error("selection_not_allowed"));
+    }
+    Ok(database)
+}
+
 fn preview(input: &Value) -> Result<Value, String> {
     let id = text(input, "manifest_id")?;
     let mut m = load_manifest(id)?;
@@ -920,6 +1004,9 @@ fn preview(input: &Value) -> Result<Value, String> {
         .and_then(Value::as_array)
         .ok_or_else(|| error("invalid_selection"))?;
     let chosen = selected(&m, ids)?;
+    let destinations = crate::trash::Destinations::current();
+    let mut available_count = 0;
+    let mut permanent_count = 0;
     for entry in &chosen {
         let path = path_from_hex(&entry["path_bytes_hex"])?;
         let metadata = fs::symlink_metadata(&path).map_err(|_| error("changed"))?;
@@ -930,29 +1017,35 @@ fn preview(input: &Value) -> Result<Value, String> {
         {
             return Err(error("selection_not_allowed"));
         }
+        if history_database(category, &root, &path)?.is_some() {
+            if agent_database::stamp(&path)? != entry["database_stamp"] {
+                return Err(error("changed"));
+            }
+            permanent_count += 1;
+            available_count += 1;
+        } else if entry["device"]
+            .as_u64()
+            .and_then(|device| destinations.for_file(&path, device))
+            .is_some()
+        {
+            available_count += 1;
+        }
     }
     let bytes = estimated_bytes(chosen.iter());
-    let destinations = crate::trash::Destinations::current();
-    let available_count = chosen
-        .iter()
-        .filter(|entry| {
-            let Some(device) = entry["device"].as_u64() else {
-                return false;
-            };
-            path_from_hex(&entry["path_bytes_hex"])
-                .ok()
-                .and_then(|path| destinations.for_file(&path, device))
-                .is_some()
-        })
-        .count();
     let unavailable_count = chosen.len().saturating_sub(available_count);
     let rev = m["revision"].as_u64().unwrap_or(1) + 1;
     m["revision"] = json!(rev);
     m["selection"] = json!(ids);
     m["previewed"] = json!(now());
+    let destination = if permanent_count > 0 {
+        "agent-history"
+    } else {
+        "trash"
+    };
+    m["destination"] = json!(destination);
     save_manifest(&m)?;
     Ok(
-        json!({"manifest_id":id,"revision":rev,"selected_ids":ids,"items":chosen.len(),"available_count":available_count,"unavailable_count":unavailable_count,"estimate_bytes":bytes.to_string(),"destination":"trash","permanent_allowed":false,"confirmation_token":format!("{id}:{rev}:trash")}),
+        json!({"manifest_id":id,"revision":rev,"selected_ids":ids,"items":chosen.len(),"available_count":available_count,"unavailable_count":unavailable_count,"permanent_count":permanent_count,"estimate_bytes":bytes.to_string(),"destination":destination,"permanent_allowed":false,"confirmation_token":format!("{id}:{rev}:{destination}")}),
     )
 }
 fn trash_file(
@@ -1208,9 +1301,6 @@ fn apply(input: &Value) -> Result<Value, String> {
     if rev != m["revision"].as_u64().unwrap_or(0) {
         return Err(error("stale_revision"));
     }
-    if text(input, "confirmation_token")? != format!("{id}:{rev}:trash") {
-        return Err(error("confirmation_mismatch"));
-    }
     let ids = input
         .get("selected_ids")
         .and_then(Value::as_array)
@@ -1222,6 +1312,12 @@ fn apply(input: &Value) -> Result<Value, String> {
     if permanent {
         return Err(error("permanent_delete_unavailable"));
     }
+    let destination = m["destination"].as_str().unwrap_or("trash");
+    if (destination == "agent-history" && input["destination"] != destination)
+        || text(input, "confirmation_token")? != format!("{id}:{rev}:{destination}")
+    {
+        return Err(error("confirmation_mismatch"));
+    }
     let chosen = selected(&m, ids)?;
     let root = path_from_hex(&m["root_bytes_hex"])?;
     let category = m["category"]
@@ -1232,10 +1328,19 @@ fn apply(input: &Value) -> Result<Value, String> {
         return Err(error("category_not_cleanable"));
     }
     let destinations = crate::trash::Destinations::current();
+    let open_logs = if category == "llm-history" {
+        let identities = chosen
+            .iter()
+            .filter_map(|entry| entry["device"].as_u64().zip(entry["inode"].as_u64()))
+            .collect();
+        crate::llm::open_logs(&identities)
+    } else {
+        HashSet::new()
+    };
     let previous = load_receipts(&m)?;
     let processed: HashSet<_> = previous
         .iter()
-        .filter(|entry| entry["status"] == "trashed")
+        .filter(|entry| matches!(entry["status"].as_str(), Some("trashed" | "cleared")))
         .filter_map(|entry| entry["id"].as_str())
         .collect();
     let mut journal = OpenOptions::new()
@@ -1255,22 +1360,34 @@ fn apply(input: &Value) -> Result<Value, String> {
             continue;
         }
         let path = path_from_hex(&entry["path_bytes_hex"])?;
-        let result = match entry["device"]
-            .as_u64()
-            .and_then(|device| destinations.for_file(&path, device))
-        {
-            Some(destination) => trash_file(&path, &root, &entry, &category, destination),
-            None => Err(error("trash_unavailable")),
-        };
+        let result = history_database(&category, &root, &path).and_then(|database| {
+            if let Some(database) = database {
+                agent_database::clear(&path, database, &entry["database_stamp"])?;
+                return Ok("cleared");
+            }
+            if entry["device"]
+                .as_u64()
+                .zip(entry["inode"].as_u64())
+                .is_some_and(|identity| open_logs.contains(&identity))
+            {
+                return Err(error("server_log_open"));
+            }
+            let destination = entry["device"]
+                .as_u64()
+                .and_then(|device| destinations.for_file(&path, device))
+                .ok_or("trash_unavailable")?;
+            trash_file(&path, &root, &entry, &category, destination)?;
+            Ok("trashed")
+        });
         let row = match result {
-            Ok(()) => {
+            Ok(status) => {
                 trashed_bytes = trashed_bytes.saturating_add(
                     entry["logical_bytes"]
                         .as_str()
                         .and_then(|n| n.parse().ok())
                         .unwrap_or(0),
                 );
-                json!({"id":entry["id"],"status":"trashed"})
+                json!({"id":entry["id"],"status":status})
             }
             Err(e) => json!({"id":entry["id"],"status":"omitted","reason":e}),
         };
@@ -1288,7 +1405,7 @@ fn apply(input: &Value) -> Result<Value, String> {
         }
     }
     Ok(
-        json!({"manifest_id":id,"results":results,"trashed_bytes":trashed_bytes.to_string(),"cancelled":crate::work::cancelled(),"trashed":results.iter().filter(|r|r["status"]=="trashed").count(),"omitted":results.iter().filter(|r|r["status"]=="omitted").count()}),
+        json!({"manifest_id":id,"results":results,"trashed_bytes":trashed_bytes.to_string(),"cancelled":crate::work::cancelled(),"trashed":results.iter().filter(|r|r["status"]=="trashed").count(),"cleared":results.iter().filter(|r|r["status"]=="cleared").count(),"omitted":results.iter().filter(|r|r["status"]=="omitted").count()}),
     )
 }
 fn retry(input: &Value) -> Result<Value, String> {

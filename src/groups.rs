@@ -1,4 +1,4 @@
-//! Multi-group adapter for cache and temporary scans/cleanup.
+//! Multi-group adapter for cleaning scans and cleanup.
 //!
 //! This module delegates all discovery, eligibility checks, manifests and destructive
 //! operations to `rules` and `cleaning`; it does not add filesystem permissions of its own.
@@ -37,7 +37,8 @@ fn scan(input: &Value) -> Result<Value, String> {
         .ok_or_else(|| err("invalid_category"))?;
     let items = match category {
         "personal" => personal_locations(input)?,
-        "cache" | "temporary" => {
+        "llm-history" => crate::llm::locations(input)?,
+        "cache" | "temporary" | "agent-history" => {
             let locations = rules::dispatch("clean.locations", &json!({"category":category}))
                 .ok_or_else(|| err("locations_unavailable"))??;
             locations["items"]
@@ -48,7 +49,7 @@ fn scan(input: &Value) -> Result<Value, String> {
         _ => return Err(err("invalid_category")),
     };
     cleaning::prune_group_history()?;
-    let limit = if category == "personal" {
+    let limit = if matches!(category, "personal" | "llm-history") {
         items.len()
     } else {
         MAX_GROUPS
@@ -59,8 +60,18 @@ fn scan(input: &Value) -> Result<Value, String> {
     for item in items.iter().take(limit) {
         let name = item.get("name").and_then(Value::as_str).unwrap_or("");
         let path = item.get("path").and_then(Value::as_str).unwrap_or("");
+        if item["note"].is_string() {
+            groups.push(item.clone());
+            continue;
+        }
         let request = json!({"root":path,"category":category,"page_size":input.get("page_size").cloned().unwrap_or(json!(100))});
-        match cleaning::scan_group(&request) {
+        let files = item["files"].as_array();
+        let result = if let Some(files) = files {
+            cleaning::scan_log_group(&request, files)
+        } else {
+            cleaning::scan_group(&request)
+        };
+        match result {
             Ok(scan) => {
                 let scan_partial = scan["state"] != "complete";
                 partial |= scan_partial;
@@ -69,7 +80,11 @@ fn scan(input: &Value) -> Result<Value, String> {
                     .and_then(|s| s.parse::<u64>().ok())
                     .unwrap_or(0);
                 total_estimate = total_estimate.saturating_add(estimate);
-                groups.push(json!({"name":name,"path":path,"scan":scan,"estimate_bytes":estimate.to_string(),"rule":{"category":category,"group":name}}));
+                let mut group = json!({"name":name,"path":path,"scan":scan,"estimate_bytes":estimate.to_string(),"rule":{"category":category,"group":name}});
+                if let Some([file]) = files.map(Vec::as_slice) {
+                    group["display_path"] = file.clone();
+                }
+                groups.push(group);
                 crate::work::progress(
                     json!({"group":{"name":name,"estimate_bytes":estimate.to_string()}}),
                 );
@@ -198,6 +213,7 @@ fn preview(input: &Value) -> Result<Value, String> {
     let mut total_estimate = 0u64;
     let mut available = 0usize;
     let mut unavailable = 0usize;
+    let mut permanent = 0usize;
     let mut partial = false;
     for group in groups {
         let source = group
@@ -231,6 +247,7 @@ fn preview(input: &Value) -> Result<Value, String> {
                 );
                 available += prepared["available_count"].as_u64().unwrap_or(0) as usize;
                 unavailable += prepared["unavailable_count"].as_u64().unwrap_or(0) as usize;
+                permanent += prepared["permanent_count"].as_u64().unwrap_or(0) as usize;
                 previews.push(prepared);
             }
             Err(reason) => {
@@ -240,7 +257,7 @@ fn preview(input: &Value) -> Result<Value, String> {
         }
     }
     Ok(
-        json!({"previews":previews,"totals":{"items":total_items,"estimate_bytes":total_estimate.to_string(),"available_count":available,"unavailable_count":unavailable},"partial":partial}),
+        json!({"previews":previews,"totals":{"items":total_items,"estimate_bytes":total_estimate.to_string(),"available_count":available,"unavailable_count":unavailable,"permanent_count":permanent},"partial":partial}),
     )
 }
 
@@ -254,6 +271,7 @@ fn apply(input: &Value) -> Result<Value, String> {
         .ok_or_else(|| err("invalid_previews"))?;
     let mut groups = Vec::with_capacity(previews.len());
     let mut trashed = 0usize;
+    let mut cleared = 0usize;
     let mut omitted = 0usize;
     let mut partial = false;
     for prepared in previews {
@@ -293,15 +311,18 @@ fn apply(input: &Value) -> Result<Value, String> {
                 }
                 ids
             };
-            let request = json!({"manifest_id":manifest_id,"revision":revision,"selected_ids":ids,"destination":"trash","confirmation_token":prepared["confirmation_token"],"confirmed":true});
+            let destination = prepared["destination"].as_str().unwrap_or("trash");
+            let request = json!({"manifest_id":manifest_id,"revision":revision,"selected_ids":ids,"destination":destination,"confirmation_token":prepared["confirmation_token"],"confirmed":true});
             let receipt = dispatch_clean("clean.apply", &request)?;
             Ok((manifest_id.to_owned(), receipt))
         })();
         match operation {
             Ok((manifest_id, receipt)) => {
                 trashed += receipt["trashed"].as_u64().unwrap_or(0) as usize;
+                cleared += receipt["cleared"].as_u64().unwrap_or(0) as usize;
                 omitted += receipt["omitted"].as_u64().unwrap_or(0) as usize;
-                partial |= receipt["omitted"].as_u64().unwrap_or(0) > 0;
+                partial |=
+                    receipt["omitted"].as_u64().unwrap_or(0) > 0 || receipt["cancelled"] == true;
                 groups.push(json!({"manifest_id":manifest_id,"receipt":receipt}));
             }
             Err(reason) => {
@@ -310,7 +331,9 @@ fn apply(input: &Value) -> Result<Value, String> {
             }
         }
     }
-    Ok(json!({"groups":groups,"totals":{"trashed":trashed,"omitted":omitted},"partial":partial}))
+    Ok(
+        json!({"groups":groups,"totals":{"trashed":trashed,"cleared":cleared,"omitted":omitted},"partial":partial}),
+    )
 }
 
 fn retry(input: &Value) -> Result<Value, String> {
