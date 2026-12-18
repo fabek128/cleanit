@@ -215,6 +215,10 @@ fn preview(input: &Value) -> Result<Value, String> {
     let mut unavailable = 0usize;
     let mut permanent = 0usize;
     let mut partial = false;
+    let requested_destination = input
+        .get("destination")
+        .and_then(Value::as_str)
+        .unwrap_or("trash");
     for group in groups {
         let source = group
             .get("manifest_id")
@@ -223,7 +227,7 @@ fn preview(input: &Value) -> Result<Value, String> {
         match selected_ids(group).and_then(|(manifest_id, ids, is_all, excluded)| {
             let prepared = dispatch_clean(
                 "clean.preview",
-                &json!({"manifest_id":manifest_id,"selected_ids":ids}),
+                &json!({"manifest_id":manifest_id,"selected_ids":ids,"destination":requested_destination}),
             )?;
             let mut result = prepared;
             if is_all {
@@ -271,6 +275,7 @@ fn apply(input: &Value) -> Result<Value, String> {
         .ok_or_else(|| err("invalid_previews"))?;
     let mut groups = Vec::with_capacity(previews.len());
     let mut trashed = 0usize;
+    let mut deleted = 0usize;
     let mut cleared = 0usize;
     let mut omitted = 0usize;
     let mut partial = false;
@@ -319,6 +324,7 @@ fn apply(input: &Value) -> Result<Value, String> {
         match operation {
             Ok((manifest_id, receipt)) => {
                 trashed += receipt["trashed"].as_u64().unwrap_or(0) as usize;
+                deleted += receipt["deleted"].as_u64().unwrap_or(0) as usize;
                 cleared += receipt["cleared"].as_u64().unwrap_or(0) as usize;
                 omitted += receipt["omitted"].as_u64().unwrap_or(0) as usize;
                 partial |=
@@ -332,7 +338,7 @@ fn apply(input: &Value) -> Result<Value, String> {
         }
     }
     Ok(
-        json!({"groups":groups,"totals":{"trashed":trashed,"cleared":cleared,"omitted":omitted},"partial":partial}),
+        json!({"groups":groups,"totals":{"trashed":trashed,"deleted":deleted,"cleared":cleared,"omitted":omitted},"partial":partial}),
     )
 }
 

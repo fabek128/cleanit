@@ -1004,6 +1004,14 @@ fn preview(input: &Value) -> Result<Value, String> {
         .and_then(Value::as_array)
         .ok_or_else(|| error("invalid_selection"))?;
     let chosen = selected(&m, ids)?;
+    let requested_destination = input
+        .get("destination")
+        .and_then(Value::as_str)
+        .unwrap_or("trash");
+    if requested_destination == "permanent" && category == "personal" {
+        return Err(error("personal_must_use_trash"));
+    }
+    let allow_permanent = category != "personal";
     let destinations = crate::trash::Destinations::current();
     let mut available_count = 0;
     let mut permanent_count = 0;
@@ -1017,7 +1025,10 @@ fn preview(input: &Value) -> Result<Value, String> {
         {
             return Err(error("selection_not_allowed"));
         }
-        if history_database(category, &root, &path)?.is_some() {
+        if requested_destination == "permanent" {
+            // Permanent delete does not require a Trash destination on the same volume.
+            available_count += 1;
+        } else if history_database(category, &root, &path)?.is_some() {
             if agent_database::stamp(&path)? != entry["database_stamp"] {
                 return Err(error("changed"));
             }
@@ -1037,7 +1048,11 @@ fn preview(input: &Value) -> Result<Value, String> {
     m["revision"] = json!(rev);
     m["selection"] = json!(ids);
     m["previewed"] = json!(now());
-    let destination = if permanent_count > 0 {
+    let destination = if requested_destination == "permanent" {
+        // Explicit permanent delete: only allowed for non-personal categories (checked above).
+        "permanent"
+    } else if permanent_count > 0 {
+        // Agent/database history is always deleted outright, never moved to Trash.
         "agent-history"
     } else {
         "trash"
@@ -1045,8 +1060,59 @@ fn preview(input: &Value) -> Result<Value, String> {
     m["destination"] = json!(destination);
     save_manifest(&m)?;
     Ok(
-        json!({"manifest_id":id,"revision":rev,"selected_ids":ids,"items":chosen.len(),"available_count":available_count,"unavailable_count":unavailable_count,"permanent_count":permanent_count,"estimate_bytes":bytes.to_string(),"destination":destination,"permanent_allowed":false,"confirmation_token":format!("{id}:{rev}:{destination}")}),
+        json!({"manifest_id":id,"revision":rev,"selected_ids":ids,"items":chosen.len(),"available_count":available_count,"unavailable_count":unavailable_count,"permanent_count":permanent_count,"estimate_bytes":bytes.to_string(),"destination":destination,"permanent_allowed":allow_permanent,"confirmation_token":format!("{id}:{rev}:{destination}")}),
     )
+}
+
+/// Delete a file permanently without using Trash. Same identity and ownership
+/// checks as `trash_file`, but the entry is removed outright instead of moved.
+fn delete_file(
+    path: &Path,
+    root: &Path,
+    entry: &Value,
+    category: &str,
+) -> Result<(), String> {
+    let canonical = fs::canonicalize(path).map_err(|_| error("changed"))?;
+    if !canonical.starts_with(root) {
+        return Err(error("outside_root"));
+    }
+    let meta = fs::symlink_metadata(path).map_err(|_| error("changed"))?;
+    if !meta.is_file()
+        || meta.file_type().is_symlink()
+        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.dev() != entry["device"].as_u64().unwrap_or(0)
+        || meta.ino() != entry["inode"].as_u64().unwrap_or(0)
+        || Some(meta.mtime().max(0) as u64) != entry["modified_unix"].as_u64()
+        || Some(meta.mtime_nsec()) != entry["mtime_nsec"].as_i64()
+        || Some(meta.ctime()) != entry["ctime"].as_i64()
+        || Some(meta.ctime_nsec()) != entry["ctime_nsec"].as_i64()
+        || Some(meta.nlink()) != entry["links"].as_u64()
+        || meta.len()
+            != entry["logical_bytes"]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(u64::MAX)
+    {
+        return Err(error("changed"));
+    }
+    if !crate::rules::allows_root(category, root)
+        || !crate::rules::allows_file(category, root, path, &meta)
+    {
+        return Err(error("selection_not_allowed"));
+    }
+    // Refuse directory trees that cross mount boundaries.
+    if meta.is_dir() {
+        let mounted_paths = crate::inventory::mount_points();
+        if mounted_paths.iter().any(|mounted| mounted.starts_with(path)) {
+            return Err(error("mount_boundary"));
+        }
+    }
+    if meta.is_dir() {
+        fs::remove_dir_all(path).map_err(|_| error("delete_failed"))?;
+    } else {
+        fs::remove_file(path).map_err(|_| error("delete_failed"))?;
+    }
+    Ok(())
 }
 fn trash_file(
     path: &Path,
@@ -1308,13 +1374,13 @@ fn apply(input: &Value) -> Result<Value, String> {
     if m.get("selection").and_then(Value::as_array) != Some(ids) {
         return Err(error("selection_changed"));
     }
-    let permanent = input.get("destination").and_then(Value::as_str) == Some("permanent");
-    if permanent {
-        return Err(error("permanent_delete_unavailable"));
+    let input_destination = input.get("destination").and_then(Value::as_str).unwrap_or("trash");
+    if input_destination == "permanent" && m["category"].as_str() == Some("personal") {
+        return Err(error("personal_must_use_trash"));
     }
-    let destination = m["destination"].as_str().unwrap_or("trash");
-    if (destination == "agent-history" && input["destination"] != destination)
-        || text(input, "confirmation_token")? != format!("{id}:{rev}:{destination}")
+    let manifest_destination = m["destination"].as_str().unwrap_or("trash");
+    if (manifest_destination == "agent-history" && input_destination != manifest_destination)
+        || text(input, "confirmation_token")? != format!("{id}:{rev}:{manifest_destination}")
     {
         return Err(error("confirmation_mismatch"));
     }
@@ -1352,6 +1418,7 @@ fn apply(input: &Value) -> Result<Value, String> {
         .map_err(|_| error("receipt_failed"))?;
     let mut results = Vec::new();
     let mut trashed_bytes = 0u64;
+    let is_permanent = input_destination == "permanent";
     for entry in chosen {
         if crate::work::cancelled() {
             break;
@@ -1360,25 +1427,29 @@ fn apply(input: &Value) -> Result<Value, String> {
             continue;
         }
         let path = path_from_hex(&entry["path_bytes_hex"])?;
-        let result = history_database(&category, &root, &path).and_then(|database| {
-            if let Some(database) = database {
-                agent_database::clear(&path, database, &entry["database_stamp"])?;
-                return Ok("cleared");
-            }
-            if entry["device"]
-                .as_u64()
-                .zip(entry["inode"].as_u64())
-                .is_some_and(|identity| open_logs.contains(&identity))
-            {
-                return Err(error("server_log_open"));
-            }
-            let destination = entry["device"]
-                .as_u64()
-                .and_then(|device| destinations.for_file(&path, device))
-                .ok_or("trash_unavailable")?;
-            trash_file(&path, &root, &entry, &category, destination)?;
-            Ok("trashed")
-        });
+        let result = if is_permanent {
+            delete_file(&path, &root, &entry, &category).map(|()| "deleted")
+        } else {
+            history_database(&category, &root, &path).and_then(|database| {
+                if let Some(database) = database {
+                    agent_database::clear(&path, database, &entry["database_stamp"])?;
+                    return Ok("cleared");
+                }
+                if entry["device"]
+                    .as_u64()
+                    .zip(entry["inode"].as_u64())
+                    .is_some_and(|identity| open_logs.contains(&identity))
+                {
+                    return Err(error("server_log_open"));
+                }
+                let dest = entry["device"]
+                    .as_u64()
+                    .and_then(|device| destinations.for_file(&path, device))
+                    .ok_or("trash_unavailable")?;
+                trash_file(&path, &root, &entry, &category, dest)?;
+                Ok("trashed")
+            })
+        };
         let row = match result {
             Ok(status) => {
                 trashed_bytes = trashed_bytes.saturating_add(
@@ -1405,7 +1476,7 @@ fn apply(input: &Value) -> Result<Value, String> {
         }
     }
     Ok(
-        json!({"manifest_id":id,"results":results,"trashed_bytes":trashed_bytes.to_string(),"cancelled":crate::work::cancelled(),"trashed":results.iter().filter(|r|r["status"]=="trashed").count(),"cleared":results.iter().filter(|r|r["status"]=="cleared").count(),"omitted":results.iter().filter(|r|r["status"]=="omitted").count()}),
+        json!({"manifest_id":id,"results":results,"trashed_bytes":trashed_bytes.to_string(),"cancelled":crate::work::cancelled(),"trashed":results.iter().filter(|r|r["status"]=="trashed").count(),"deleted":results.iter().filter(|r|r["status"]=="deleted").count(),"cleared":results.iter().filter(|r|r["status"]=="cleared").count(),"omitted":results.iter().filter(|r|r["status"]=="omitted").count()}),
     )
 }
 fn retry(input: &Value) -> Result<Value, String> {

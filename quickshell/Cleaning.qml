@@ -43,6 +43,7 @@ Item {
     property var scan: null
     property var selected: []
     property var preview: null
+    property bool usePermanentDelete: false
     property var receipt: null
     property var error: null
     property var progress: ({})
@@ -193,12 +194,13 @@ Item {
         if (busy || cleanupGroups.length === 0)
             return
         busy = true; error = null; busyState(true, tr("Preparing confirmation"))
-        engine.call("clean.groups.preview", {groups: cleanupGroups}, (data, failure) => {
+        engine.call("clean.groups.preview", {groups: cleanupGroups, destination: page.usePermanentDelete ? "permanent" : "trash"}, (data, failure) => {
             busy = false; busyState(false, "")
             if (failure)
                 error = failure
             else {
                 preview = Object.assign({}, data, data.totals || {})
+                page.usePermanentDelete = false
                 confirm.open()
             }
         })
@@ -242,10 +244,10 @@ Item {
     function prepare() {
         if (!scan || !selected.length || busy) return
         busy = true; error = null; busyState(true, tr("Preparing confirmation"))
-        engine.call("clean.preview", { manifest_id: scan.manifest_id, selected_ids: selected }, (data, failure) => {
+        engine.call("clean.preview", { manifest_id: scan.manifest_id, selected_ids: selected, destination: page.usePermanentDelete ? "permanent" : "trash" }, (data, failure) => {
             busy = false; busyState(false, "")
             if (failure) error = failure
-            else { preview = data; confirm.open() }
+            else { preview = data; page.usePermanentDelete = false; confirm.open() }
         })
     }
     function retryOmitted() {
@@ -282,9 +284,20 @@ Item {
         busy = true; progress = ({}); error = null
         busyState(true, tr(agentHistory ? "Clearing agent history" : "Moving to Trash"))
         const operation = p.previews ? "clean.groups.apply" : "clean.apply"
-        const payload = p.previews ? {previews: p.previews.filter(item => !item.error), confirmed: true}
-            : {manifest_id: p.manifest_id, revision: p.revision, selected_ids: p.selected_ids,
-               destination: "trash", confirmation_token: p.confirmation_token, confirmed: true}
+        const permanent = page.usePermanentDelete
+        const payload = p.previews ? {
+            previews: p.previews.map(item => {
+                if (item.error) return item
+                const next = Object.assign({}, item)
+                if (permanent) next.destination = "permanent"
+                return next
+            }).filter(item => !item.error),
+            confirmed: true
+        } : {
+            manifest_id: p.manifest_id, revision: p.revision, selected_ids: p.selected_ids,
+            destination: permanent ? "permanent" : "trash",
+            confirmation_token: p.confirmation_token, confirmed: true
+        }
         engine.call(operation, payload, (data, failure) => {
             busy = false; busyState(false, "")
             if (failure) error = failure
@@ -331,23 +344,37 @@ Item {
     }
     Dialog {
         id: confirm
-        onRejected: page.preview = null
+        onRejected: { page.preview = null; page.usePermanentDelete = false }
         parent: Overlay.overlay
         anchors.centerIn: parent
         modal: true
         width: Math.min(560, parent ? parent.width - 32 : 560)
-        title: page.agentHistory ? page.tr("Confirm agent history cleanup")
+        title: page.usePermanentDelete ? page.tr("Confirm permanent deletion")
+            : page.agentHistory ? page.tr("Confirm agent history cleanup")
             : page.preview?.unavailable_count > 0 ? page.tr("Some items cannot be moved to Trash")
             : page.tr("Confirm move to Trash")
         background: Rectangle { color: page.theme.surface; border.color: page.theme.border }
         header: Caption { theme: page.theme; text: confirm.title; font.bold: true; font.pixelSize: 17; padding: 18 }
         contentItem: ColumnLayout {
             spacing: 14
-            Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.tr(page.llmHistory
-                ? "Close the servers or chat clients using the selected files before moving them to Trash."
-                : page.agentHistory
-                ? "Close the selected agents before clearing their history. Selected files go to Trash where available."
-                : "Review your selection before continuing. Files will be moved to Trash where available.") }
+            Caption { theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap; text: page.usePermanentDelete
+                ? page.tr("This permanently deletes the selected items and cannot be undone.")
+                : page.tr(page.llmHistory
+                    ? "Close the servers or chat clients using the selected files before moving them to Trash."
+                    : page.agentHistory
+                    ? "Close the selected agents before clearing their history. Selected files go to Trash where available."
+                    : "Review your selection before continuing. Files will be moved to Trash where available.") }
+            RowLayout {
+                visible: page.category !== "personal"
+                spacing: 10
+                CheckBox {
+                    text: page.tr("Delete permanently (skip Trash)")
+                    checked: page.usePermanentDelete
+                    onToggled: page.usePermanentDelete = checked
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                }
+            }
             Caption { theme: page.theme; font.bold: true; text: (page.preview?.items || 0) + page.tr(page.agentHistory ? " items · " : " files · ") + page.size(page.preview?.estimate_bytes) }
             Caption {
                 theme: page.theme; Layout.fillWidth: true; wrapMode: Text.Wrap
@@ -383,10 +410,12 @@ Item {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 CleanButton { theme: page.theme; text: page.tr("Cancel"); onClicked: { confirm.close(); page.preview = null } }
-                CleanButton { theme: page.theme; primary: true; destructive: (page.preview?.permanent_count || 0) > 0
-                    text: page.agentHistory ? page.tr("Clear selected history")
-                        : (page.preview?.unavailable_count > 0 ? page.tr("Continue with ") : page.tr("Move to Trash") + " · ")
-                            + (page.preview?.available_count ?? page.preview?.items ?? 0)
+                CleanButton { theme: page.theme; primary: true; destructive: true
+                    text: page.usePermanentDelete
+                        ? page.tr("Delete permanently") + " · " + (page.preview?.available_count ?? page.preview?.items ?? 0)
+                        : page.agentHistory ? page.tr("Clear selected history")
+                            : (page.preview?.unavailable_count > 0 ? page.tr("Continue with ") : page.tr("Move to Trash") + " · ")
+                                + (page.preview?.available_count ?? page.preview?.items ?? 0)
                     enabled: (page.preview?.available_count ?? page.preview?.items ?? 0) > 0
                     onClicked: { confirm.close(); page.apply() } }
             }
@@ -836,6 +865,7 @@ Item {
                         visible: page.stage === "summary" && page.category !== "trash"; Layout.fillWidth: true; spacing: 12
                         Caption { theme: page.theme; font.bold: true; font.pixelSize: 17; text: page.tr("Cleaning summary") }
                         Caption { theme: page.theme; text: (page.receipt?.trashed || 0) + page.tr(" moved to Trash") }
+                        Caption { theme: page.theme; visible: (page.receipt?.deleted || 0) > 0; text: (page.receipt?.deleted || 0) + page.tr(" deleted permanently") }
                         Caption { theme: page.theme; visible: (page.receipt?.cleared || 0) > 0; text: (page.receipt?.cleared || 0) + page.tr(" databases cleared") }
                         Caption { theme: page.theme; text: (page.receipt?.omitted || 0) + page.tr(" skipped") }
                         Repeater {

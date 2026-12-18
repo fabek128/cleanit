@@ -238,6 +238,7 @@ const screens = {
         "Clear history?": "¿Borrar el historial?",
         "Close": "Cerrar",
         "Confirm move to Trash": "Confirmar envío a la papelera",
+        "Confirm permanent deletion": "Confirmar eliminación permanente",
         "Connection": "Conexión",
         "Continue to clean": "Continuar a limpiar",
         "Could not start the engine": "No se pudo iniciar el motor",
@@ -251,6 +252,9 @@ const screens = {
         "Delete from Trash": "Eliminar de la papelera",
         "Delete schedule": "Eliminar programación",
         "Delete selected": "Eliminar seleccionados",
+        "Delete permanently": "Eliminar permanentemente",
+        "Delete permanently (skip Trash)": "Eliminar permanentemente (omitir Papelera)",
+        " deleted permanently": " eliminados permanentemente",
         "Desktop": "Escritorio",
         "Destination: Trash. Files are checked again before moving.": "Destino: papelera. Los archivos se comprueban de nuevo antes de moverlos.",
         "Device": "Dispositivo",
@@ -514,7 +518,9 @@ const errors = {
         service_shell_unavailable: "Cleanit’s window configuration could not be found.",
         unit_not_owned: "The existing unit is managed outside Cleanit.",
         unit_write_failed: "Could not save the systemd unit.",
-        no_active_login_session: "The scheduled job was skipped because no active session was found."
+        no_active_login_session: "The scheduled job was skipped because no active session was found.",
+        personal_must_use_trash: "Personal files must be moved to Trash.",
+        delete_failed: "Could not delete the file."
     },
     es: {
         "work-busy": "Ya hay otro trabajo de disco en curso.",
@@ -572,7 +578,9 @@ const errors = {
         service_shell_unavailable: "No se encontró la configuración de la ventana de Cleanit.",
         unit_not_owned: "La unidad existente se administra fuera de Cleanit.",
         unit_write_failed: "No se pudo guardar la unidad de systemd.",
-        no_active_login_session: "Se omitió el trabajo programado porque no había una sesión activa."
+        no_active_login_session: "Se omitió el trabajo programado porque no había una sesión activa.",
+        personal_must_use_trash: "Los archivos personales deben enviarse a la Papelera.",
+        delete_failed: "No se pudo eliminar el archivo."
     }
 }
 
